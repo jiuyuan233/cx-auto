@@ -579,7 +579,15 @@ def main() -> None:
         page = ctx.new_page()
         for c in courses:
             if time.time() > deadline:
-                break
+                # 预算耗尽：剩余课程以占位记录补进结果，保证看板 14 门全显示
+                # （实证：上轮高数 A 耗尽预算，第 14 位军事理论课教学被 break
+                # 跳过导致 README 少一行）
+                if not (only and only not in c["name"]):
+                    results.append({"course": c["name"], "videos": 0,
+                                    "quizzes": 0, "left": None,
+                                    "done_pt": None, "total_pt": None,
+                                    "err": "本轮预算未及"})
+                continue
             if only and only not in c["name"]:
                 continue
             results.append(run_course(page, session, c, deadline))

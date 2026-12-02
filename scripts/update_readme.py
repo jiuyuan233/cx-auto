@@ -29,7 +29,9 @@ def render(data: dict) -> str:
     for r in data["courses"]:
         name = r["course"]
         done, total = r.get("done_pt"), r.get("total_pt")
-        if total is None:
+        if r.get("err") == "本轮预算未及" or r.get("left") is None and total is None:
+            prog, state = "—", "⏸ 本轮未及"
+        elif total is None:
             prog, state = "—", "➖ 无章节内容"
         elif total == 0:
             prog, state = "—", "➖ 无任务点"

@@ -120,6 +120,15 @@
    "done_pt": 0,
    "total_pt": 214,
    "err": ""
+  },
+  {
+   "course": "军事理论课教学",
+   "videos": 0,
+   "quizzes": 0,
+   "left": null,
+   "done_pt": null,
+   "total_pt": null,
+   "err": "本轮预算未及"
   }
  ]
 }
