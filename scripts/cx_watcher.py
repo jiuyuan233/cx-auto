@@ -153,7 +153,7 @@ def goto_chapter_tree(page: Page) -> Frame:
         except Exception:
             continue
     if tree is None:
-        raise RuntimeError("章节树 frame 未找到")
+        return None  # 无章节内容的课（首跑实证 5 门），正常路径不计 err
     page.wait_for_timeout(2000)
     return tree
 
@@ -174,9 +174,10 @@ def unfinished_nodes(tree: Frame) -> list[dict]:
 # ---------------------------------------------------------------------------
 # 视频挂机
 # ---------------------------------------------------------------------------
-def watch_video(page: Page, deadline_ts: float) -> bool:
+def watch_video(page: Page, deadline_ts: float) -> bool | str:
     """找 video frame，videojs API 触发播放（裸 video.play() 在 preload=none
-    时被吞，videojs 实证有效），挂机到 ended。返回是否刷完。"""
+    时被吞，videojs 实证有效），挂机到 ended。
+    返回 True=刷完 / False=真失败（可计入重试） / "budget"=预算将尽。"""
     video_frame = None
     for f in page.frames:
         try:
@@ -250,7 +251,7 @@ def watch_video(page: Page, deadline_ts: float) -> bool:
         return False
     if time.time() + duration > deadline_ts:
         log(f"  时长 {duration:.0f}s 超出本轮预算，留下一轮")
-        return False
+        return "budget"
 
     log(f"  挂机开始 dur={duration:.0f}s")
     vloc = video_frame.locator("video").first
@@ -269,7 +270,7 @@ def watch_video(page: Page, deadline_ts: float) -> bool:
             return True
         if time.time() + remain + 60 > deadline_ts:
             log("  预算将尽，退出本轮（下轮续刷）")
-            return False
+            return "budget"
         if st["p"]:
             try:
                 video_frame.evaluate("""() => {
@@ -457,10 +458,31 @@ def handle_pop_quiz(page: Page) -> None:
 # ---------------------------------------------------------------------------
 # 主流程
 # ---------------------------------------------------------------------------
+def scan_task_frames(page: Page) -> tuple[Frame | None, Frame | None]:
+    """枚举卡片页 iframe：video frame / 测验 frame。
+
+    实证（2026-12-02 diag_quiz_done）：点节点后 video iframe 懒加载
+    （先 about:blank 占位再填 src），7s 内可能未出现；测验已提交的
+    work frame 无 .TiMu。所以 quiz 判定放宽到 URL 特征，由调用方
+    二次区分待答/已完成。"""
+    video_frame = quiz_frame = None
+    for f in page.frames:
+        try:
+            u = f.url
+            if "video" in u and f.locator("video").count():
+                video_frame = f
+            elif re.search(r"/work/|/exam-ans/|doHomeWorkNew|work/view", u):
+                quiz_frame = f
+        except Exception:
+            continue
+    return video_frame, quiz_frame
+
+
 def run_course(page: Page, session: requests.Session, c: dict,
                deadline_ts: float) -> dict:
-    """每轮重进章节页取实时未完成列表（视频结束后页面跳转/iframe 重建，
-    重进是最稳的方式）；无任务点可处理的节点计死账跳过，防死循环。"""
+    """每轮重进章节页处理一个未完成节点，无论结果都重进刷新状态
+    （首跑实证：点节点后章节树 frame 会被 SPA 重建，复用旧引用必
+    Frame detached → 整门课中止）。死账节点本轮跳过，防死循环。"""
     stat = {"course": c["name"], "videos": 0, "quizzes": 0, "left": 0, "err": ""}
     dead_kids: set[str] = set()
     fail_counts: dict[str, int] = {}
@@ -469,6 +491,10 @@ def run_course(page: Page, session: requests.Session, c: dict,
             page.goto(course_stu_url(session, c), timeout=60000)
             page.wait_for_timeout(4000)
             tree = goto_chapter_tree(page)
+            if tree is None:
+                log(f"[{c['name']}] 无章节内容，跳过")
+                stat["left"] = 0
+                return stat
             nodes = [n for n in unfinished_nodes(tree)
                      if n["kid"] not in dead_kids]
             stat["left"] = len(nodes)
@@ -476,50 +502,42 @@ def run_course(page: Page, session: requests.Session, c: dict,
                 log(f"[{c['name']}] 本轮无可刷任务点（全部完成或暂不可处理）")
                 return stat
             log(f"[{c['name']}] 未完成节点 {len(nodes)} 个")
-            progressed = False
-            for node in nodes:
-                if time.time() > deadline_ts:
-                    log("预算耗尽，退出本轮")
+            if time.time() > deadline_ts:
+                log("预算耗尽，退出本轮")
+                return stat
+            node = nodes[0]
+            log(f"→ 节点 {node['title'][:30]}")
+            tree.locator(f'.chapter_item[id="cur{node["kid"]}"]').first.click()
+            page.wait_for_timeout(7000)
+            video_frame, quiz_frame = scan_task_frames(page)
+            if video_frame is None and quiz_frame is None:
+                # iframe 懒加载二次确认（首跑实证：7s 不够，误判死账）
+                page.wait_for_timeout(8000)
+                video_frame, quiz_frame = scan_task_frames(page)
+            if video_frame is not None:
+                r = watch_video(page, deadline_ts)
+                if r == "budget":
+                    log("预算将尽，退出本轮（下轮续刷）")
                     return stat
-                log(f"→ 节点 {node['title'][:30]}")
-                tree.locator(f'.chapter_item[id="cur{node["kid"]}"]').first.click()
-                page.wait_for_timeout(7000)
-                # 卡片页 frame 里找 video / work
-                video_frame = None
-                quiz_frame = None
-                for f in page.frames:
-                    try:
-                        if f.locator("video").count() and "video" in f.url:
-                            video_frame = f
-                        elif f.locator(".TiMu").count():
-                            quiz_frame = f
-                    except Exception:
-                        continue
-                if video_frame is not None:
-                    if watch_video(page, deadline_ts):
-                        stat["videos"] += 1
-                        progressed = True
-                    else:
-                        n = fail_counts.get(node["kid"], 0) + 1
-                        fail_counts[node["kid"]] = n
-                        if n >= 2:
-                            log("  视频连续启动失败 2 次，记死账")
-                            dead_kids.add(node["kid"])
-                    handle_pop_quiz(page)
-                elif quiz_frame is not None and time.time() < deadline_ts:
+                if r:
+                    stat["videos"] += 1
+                else:
+                    n = fail_counts.get(node["kid"], 0) + 1
+                    fail_counts[node["kid"]] = n
+                    if n >= 2:
+                        log("  视频连续启动失败 2 次，记死账")
+                        dead_kids.add(node["kid"])
+                handle_pop_quiz(page)
+            elif quiz_frame is not None:
+                if quiz_frame.locator(".TiMu").count():
                     solve_quiz(page, quiz_frame)
                     stat["quizzes"] += 1
-                    progressed = True
                 else:
-                    log("  节点无视频无测验（文档或状态延迟），记死账")
+                    log("  测验无待答题目（已完成/已提交），跳过不记死账")
                     dead_kids.add(node["kid"])
-                    continue
-                break  # 处理了一个节点 → 重进章节页刷新状态
-            if not progressed:
-                # 所有未完成节点都无视频无测验（状态延迟），防死循环退出
-                if stat["left"] and not stat["videos"] and not stat["quizzes"]:
-                    log("  无可处理节点，退出（状态延迟可下轮重试）")
-                    return stat
+            else:
+                log("  节点无视频无测验（纯文档节点），记死账")
+                dead_kids.add(node["kid"])
     except Exception as e:
         stat["err"] = str(e)[:120]
         log(f"[{c['name']}] 异常: {stat['err']}")
