@@ -23,6 +23,7 @@ import base64
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from datetime import datetime
@@ -556,13 +557,27 @@ def main() -> None:
     log("汇总: " + summary)
     with open("/tmp/cx-summary.json", "w", encoding="utf-8") as f:
         f.write(summary)
-    # 通知：有完成量或异常才推（FS_WEBHOOK 未配置静默跳过，见 notify_feishu.js）
-    interesting = [r for r in results if r["videos"] or r["quizzes"] or r["err"]]
-    if interesting:
-        msg = "; ".join(f"{r['course']}: 视频{r['videos']} 测验{r['quizzes']}"
-                        + (f" ERR:{r['err']}" if r["err"] else "")
-                        for r in interesting)
-        os.system(f'node scripts/notify_feishu.js "{msg[:500]}"')
+    # 通知（用户 2026-12-02 定稿粒度：一门课全部任务点刷完才推；异常必推；
+    # 中途进度不推——防飞书重复轰炸。FS_WEBHOOK 未配置时 notify_feishu.js 静默跳过）
+    finished = [r for r in results
+                if r["left"] == 0 and (r["videos"] or r["quizzes"])]
+    for r in finished:
+        notify(f"🎉《{r['course']}》全部任务点已刷完"
+               f"（本轮视频 {r['videos']} 个、测验 {r['quizzes']} 个）")
+    errs = [r for r in results if r["err"]]
+    if errs:
+        notify("⚠️ 刷课异常: "
+               + "; ".join(f"{r['course']}: {r['err']}" for r in errs)[:400])
+
+
+def notify(msg: str) -> None:
+    try:
+        subprocess.run(["node", "scripts/notify_feishu.js", msg],
+                       check=False, timeout=30)
+    except FileNotFoundError:
+        log("本地无 node，跳过通知（Actions runner 自带）")
+    except Exception as e:
+        log(f"通知调用失败: {str(e)[:60]}")
 
 
 if __name__ == "__main__":
