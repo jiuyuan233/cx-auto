@@ -589,9 +589,10 @@ def main() -> None:
 
 
 def notify(msg: str) -> None:
+    env = {**os.environ, "NOTIFY_KIND": "cx"}
     try:
         subprocess.run(["node", "scripts/notify_feishu.js", msg],
-                       check=False, timeout=30)
+                       check=False, timeout=30, env=env)
     except FileNotFoundError:
         log("本地无 node，跳过通知（Actions runner 自带）")
     except Exception as e:

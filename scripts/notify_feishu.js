@@ -191,6 +191,7 @@ const PUSH_HEADER = {
     night:   { emoji: '🌙', name: '晚安', color: 'indigo' },
     urgent:  { emoji: '⏰', name: '紧急截止提醒', color: 'red' },
     newtask: { emoji: '🆕', name: '新作业发布', color: 'blue' },
+    cx:      { emoji: '🎓', name: '刷课助手', color: 'green' },
 };
 
 function imageNote() {
@@ -199,14 +200,14 @@ function imageNote() {
     return `🖼 今日一图：${image.artist || '佚名'}（图源 ${src}）`;
 }
 
-// 三时段推送。有图就发卡片：配了飞书应用凭证时 image_key 内嵌真图，
-// 没配就发「点开看图」按钮（webhook 卡片按钮是本项目已验证可用的元素）。
-// 无图时保持纯文本，和以前一样。
+// 推送消息（cx-auto 版，用户 2026-12-02 要求卡片式）：无图也发 interactive
+// 卡片；图逻辑保留（配了凭证内嵌真图，否则「点开看图」按钮）。
+// 另加「查看运行日志」按钮（GITHUB_REPOSITORY/GITHUB_RUN_ID 由 Actions 注入）。
 function buildPushPayload(text) {
-    if (!image) return { msg_type: 'text', content: { text } };
     const h = PUSH_HEADER[kind] || { emoji: '💌', name: '个人助手', color: 'blue' };
     const elements = [{ tag: 'div', text: { tag: 'lark_md', content: text } }];
-    if (image.image_key) {
+    const actions = [];
+    if (image && image.image_key) {
         // ⚠️ 飞书卡片 schema 的必填属性名是 img_key（不是上传接口返回的 image_key）。
         // 属性名写错飞书会拒卡 11246「img element must contain img_key」——v1.5.5 真机实测踩过。
         elements.push({
@@ -214,11 +215,9 @@ function buildPushPayload(text) {
             img_key: image.image_key,
             alt: { tag: 'plain_text', content: '今日二次元图' }
         });
-    }
-    const note = imageNote();
-    if (note) elements.push({ tag: 'div', text: { tag: 'lark_md', content: note } });
-    const actions = [];
-    if (!image.image_key && image.url) {
+        const note = imageNote();
+        if (note) elements.push({ tag: 'div', text: { tag: 'lark_md', content: note } });
+    } else if (image && image.url) {
         actions.push({
             tag: 'button',
             text: { tag: 'plain_text', content: '🖼 点开今天的图' },
@@ -226,12 +225,12 @@ function buildPushPayload(text) {
             type: 'primary'
         });
     }
-    if (image.source_url) {
+    if (repo && runId) {
         actions.push({
             tag: 'button',
-            text: { tag: 'plain_text', content: '🔗 图源作品页' },
-            url: image.source_url,
-            type: 'default'
+            text: { tag: 'plain_text', content: '📋 查看运行日志' },
+            url: `https://github.com/${repo}/actions/runs/${runId}`,
+            type: 'primary'
         });
     }
     if (actions.length) elements.push({ tag: 'action', actions });

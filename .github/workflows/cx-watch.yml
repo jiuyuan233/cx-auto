@@ -48,7 +48,8 @@ jobs:
         if: always()
         env:
           FS_WEBHOOK: ${{ secrets.FS_WEBHOOK }}
-          NOTIFY_TITLE: "刷课助手"
+          NOTIFY_TITLE: "cx-auto"
+          NOTIFY_KIND: "cx"
           NOTIFY_TASK: "cx-watch"
           NOTIFY_STATUS: ${{ job.status }}
           NOTIFY_OUTPUT: ${{ steps.watch.outcome }}
