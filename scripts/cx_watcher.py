@@ -158,6 +158,14 @@ def goto_chapter_tree(page: Page) -> Frame:
     return tree
 
 
+def parse_progress(tree: Frame) -> tuple[int, int] | None:
+    """章节树头部「已完成任务点: x/y」（实证 HTML：数字被 <span> 隔开，
+    先剥标签再匹配）。"""
+    text = re.sub(r"<[^>]+>", "", tree.content())
+    m = re.search(r"已完成任务点[:：]?\s*(\d+)\s*/\s*(\d+)", text)
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
 def unfinished_nodes(tree: Frame) -> list[dict]:
     """章节树里未完成节点（同块内无 icon_yiwanc）。"""
     html = tree.content()
@@ -483,7 +491,8 @@ def run_course(page: Page, session: requests.Session, c: dict,
     """每轮重进章节页处理一个未完成节点，无论结果都重进刷新状态
     （首跑实证：点节点后章节树 frame 会被 SPA 重建，复用旧引用必
     Frame detached → 整门课中止）。死账节点本轮跳过，防死循环。"""
-    stat = {"course": c["name"], "videos": 0, "quizzes": 0, "left": 0, "err": ""}
+    stat = {"course": c["name"], "videos": 0, "quizzes": 0, "left": 0,
+            "done_pt": None, "total_pt": None, "err": ""}
     dead_kids: set[str] = set()
     fail_counts: dict[str, int] = {}
     try:
@@ -495,6 +504,10 @@ def run_course(page: Page, session: requests.Session, c: dict,
                 log(f"[{c['name']}] 无章节内容，跳过")
                 stat["left"] = 0
                 return stat
+            prog = parse_progress(tree)
+            if prog:
+                stat["done_pt"], stat["total_pt"] = prog
+                log(f"[{c['name']}] 任务点进度 {prog[0]}/{prog[1]}")
             nodes = [n for n in unfinished_nodes(tree)
                      if n["kid"] not in dead_kids]
             stat["left"] = len(nodes)
@@ -580,8 +593,10 @@ def main() -> None:
     finished = [r for r in results
                 if r["left"] == 0 and (r["videos"] or r["quizzes"])]
     for r in finished:
+        prog = (f"，总进度 {r['done_pt']}/{r['total_pt']}"
+                if r.get("total_pt") is not None else "")
         notify(f"🎉《{r['course']}》全部任务点已刷完"
-               f"（本轮视频 {r['videos']} 个、测验 {r['quizzes']} 个）")
+               f"（本轮视频 {r['videos']} 个、测验 {r['quizzes']} 个{prog}）")
     errs = [r for r in results if r["err"]]
     if errs:
         notify("⚠️ 刷课异常: "
