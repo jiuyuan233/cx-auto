@@ -26,7 +26,7 @@ import re
 import subprocess
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs
 
 import requests
@@ -588,6 +588,19 @@ def main() -> None:
     log("汇总: " + summary)
     with open("/tmp/cx-summary.json", "w", encoding="utf-8") as f:
         f.write(summary)
+    # 课程状态快照（README 看板数据源，update_readme.py 渲染，workflow 自动提交）
+    cst = timezone(timedelta(hours=8))
+    snap = {
+        "updated_at": datetime.now(cst).strftime("%Y-%m-%d %H:%M"),
+        "videos": sum(r["videos"] for r in results),
+        "quizzes": sum(r["quizzes"] for r in results),
+        "finished": sum(1 for r in results
+                        if r["left"] == 0 and (r["videos"] or r["quizzes"])),
+        "courses": results,
+    }
+    os.makedirs("data", exist_ok=True)
+    with open("data/status.json", "w", encoding="utf-8") as f:
+        json.dump(snap, f, ensure_ascii=False, indent=1)
     # 通知（用户 2026-12-02 定稿粒度：一门课全部任务点刷完才推；异常必推；
     # 中途进度不推——防飞书重复轰炸。FS_WEBHOOK 未配置时 notify_feishu.js 静默跳过）
     finished = [r for r in results
