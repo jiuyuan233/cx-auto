@@ -3,10 +3,10 @@ name: cx-watch
 on:
   workflow_dispatch:
   schedule:
-    # 北京时间每天 01:00 / 12:40 / 20:00（UTC 需减 8）
-    - cron: "0 1 * * *"
-    - cron: "40 4 * * *"
-    - cron: "0 12 * * *"
+    # 北京时间 08:30 / 13:30 / 18:30（UTC 需减 8）——模拟人类作息，深夜不刷
+    - cron: "30 0 * * *"
+    - cron: "30 5 * * *"
+    - cron: "30 10 * * *"
 
 permissions:
   contents: write
