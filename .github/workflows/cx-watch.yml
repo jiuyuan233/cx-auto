@@ -1,0 +1,57 @@
+name: cx-watch
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 北京时间每天 01:00 / 12:40 / 20:00（UTC 需减 8）
+    - cron: "0 1 * * *"
+    - cron: "40 4 * * *"
+    - cron: "0 12 * * *"
+
+concurrency:
+  group: cx-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装依赖
+        run: |
+          pip install -r requirements.txt
+          playwright install chromium --with-deps
+
+      - name: 启动本地 AI 网关（dsh-our-free-model，答题用）
+        run: |
+          git clone --depth 1 https://github.com/Ebony-Vinyl/dsh-our-free-model.git /tmp/ai-gw
+          cd /tmp/ai-gw
+          npm install --no-audit --no-fund || true
+          (npm run start:standalone > /tmp/ai-gw.log 2>&1 &) || true
+          sleep 15
+          curl -s -m 5 http://127.0.0.1:18900/v1/models || echo "AI 网关未就绪（答题将降级，视频挂机不受影响）"
+
+      - name: 挂机刷课
+        env:
+          CX_PHONE: ${{ secrets.CX_PHONE }}
+          CX_PASSWORD: ${{ secrets.CX_PASSWORD }}
+          RUN_BUDGET_MIN: "170"
+        run: python scripts/cx_watcher.py
+
+      - name: 飞书通知
+        if: always()
+        env:
+          FS_WEBHOOK: ${{ secrets.FS_WEBHOOK }}
+          NOTIFY_TITLE: "刷课助手"
+          NOTIFY_TASK: "cx-watch"
+          NOTIFY_STATUS: ${{ job.status }}
+          NOTIFY_OUTPUT: ${{ steps.watch.outcome }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: node scripts/notify_feishu.js "本轮挂机结束（详细汇总见 Actions 日志）"

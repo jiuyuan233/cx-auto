@@ -1,0 +1,569 @@
+# -*- coding: utf-8 -*-
+"""cx_watcher.py — 超星学习通 GitHub Actions 挂机刷课主模块。
+
+机制结论（2026-12-02 本地实证，见 _explore 探索记录）：
+- 心跳由超星页面自身前端 JS 上报，本模块只负责让 <video> 保持 playing
+  （play + muted + 防暂停），时长自然入账——不自造心跳协议。
+- 章节 DOM：.chapter_item[title=xxx]，完成状态看同块内 .catalog_state
+  是否含 icon_yiwanc（已完）；未完成节点 onclick="toOld(cid,knowledgeid,...)"
+- 点节点 → knowledge/cards 卡片页 iframe → 深层 iframe：
+  video 在 ananas/modules/video 内 <video> 元素；
+  章节测验在 work iframe，题目 .TiMu（选择器依据 ocs.user.js:19468-19544）。
+- 每次点节点后 iframe 全部重建，必须重新枚举 frames（Frame detached 实测）。
+
+答题选择器（ocs.user.js 实证）：
+- 题目根 .TiMu；题干 .Zy_TItle .clearfix / .firstUlList / .secondUlList
+- 选项 ul li .after / ul li label:not(.before)；题型 input[id^="answertype"]
+- 题型映射（ocs.user.js:19701）：0=单选 1=多选 3=判断 [2,4..10]=填空
+- 弹题 .ans-videoquiz-opt label
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import sys
+import time
+from datetime import datetime
+from urllib.parse import parse_qs
+
+import requests
+from playwright.sync_api import Frame, Page, sync_playwright
+
+AES_KEY = b"u2oh6Vu^HWe4_AES"
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36")
+
+# 运行控制：Actions 单 job 上限 6h，这里留缓冲；单视频兜底超时
+RUN_BUDGET_MIN = int(os.environ.get("RUN_BUDGET_MIN", "170"))
+VIDEO_MAX_SEC = int(os.environ.get("VIDEO_MAX_SEC", "7200"))
+WATCH_INTERVAL = 30
+PER_VIDEO_POLL = 15
+
+_type_map = {0: "single", 1: "multiple", 3: "judgement"}
+
+
+def log(msg: str) -> None:
+    print(f"[{datetime.now():%H:%M:%S}] {msg}", flush=True)
+
+
+# ---------------------------------------------------------------------------
+# 登录（照搬 pa_deploy/scripts/study_collector.py 已验证实现）
+# ---------------------------------------------------------------------------
+def aes_encrypt(plain: str) -> str:
+    from Crypto.Cipher import AES
+    from Crypto.Util.Padding import pad
+    cipher = AES.new(AES_KEY, AES.MODE_CBC, AES_KEY)
+    return base64.b64encode(cipher.encrypt(pad(plain.encode("utf-8"), 16))).decode()
+
+
+def build_session(username: str, password: str) -> requests.Session:
+    s = requests.Session()
+    s.headers.update({"User-Agent": UA, "Accept-Language": "zh-CN,zh;q=0.9"})
+    s.get("https://passport2.huuc.edu.cn/login", params={"fid": "12"}, timeout=30)
+    r = s.post(
+        "https://passport2.huuc.edu.cn/fanyalogin",
+        data={"fid": "12", "uname": aes_encrypt(username),
+              "password": aes_encrypt(password), "t": "true",
+              "refer": "https://dzi.huuc.edu.cn/space/index?ws=1",
+              "forbidotherlogin": "0", "validate": "", "doubleFactorLogin": "0",
+              "independentId": "0", "independentNameId": "0"},
+        headers={"X-Requested-With": "XMLHttpRequest",
+                 "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"},
+        timeout=30)
+    data = r.json()
+    if data.get("status") is not True:
+        raise RuntimeError(f"登录失败: {data.get('msg')}")
+    log("登录成功")
+    return s
+
+
+def cookies_for_browser(session: requests.Session) -> list[dict]:
+    """requests jar → playwright cookies，域归一化（quiz_browser.py:33 同款）。"""
+    by_name: dict[str, dict] = {}
+    for c in session.cookies:
+        dom = (c.domain or "").lstrip(".")
+        if dom.endswith("huuc.edu.cn"):
+            by_name[c.name] = {"name": c.name, "value": c.value or "",
+                               "domain": ".huuc.edu.cn", "path": c.path or "/"}
+        elif dom.endswith("chaoxing.com"):
+            by_name[f"cx.{c.name}"] = {"name": c.name, "value": c.value or "",
+                                       "domain": ".chaoxing.com",
+                                       "path": c.path or "/"}
+    return list(by_name.values())
+
+
+def list_courses(session: requests.Session) -> list[dict]:
+    html = session.get(
+        "https://mooc2-ans.huuc.edu.cn/visit/courses/list",
+        params={"v": "1", "rss": "1", "start": "0", "size": "100"},
+        timeout=40).text
+    out, seen = [], set()
+    for m in re.finditer(r"stucoursemiddle\?([^\"'\s>]+)", html):
+        q = {k: v[0] for k, v in parse_qs(m.group(1)).items()}
+        cid, clazz, cpi = q.get("courseid"), q.get("clazzid"), q.get("cpi")
+        if not (cid and clazz and cpi) or (cid, clazz) in seen:
+            continue
+        seen.add((cid, clazz))
+        nm = re.search(r'class="course-name[^"]*"[^>]*title="([^"]*)"',
+                       html[m.end():m.end() + 2500])
+        out.append({"cid": cid, "clazz": clazz, "cpi": cpi,
+                    "name": nm.group(1) if nm else "?"})
+    return out
+
+
+def course_stu_url(session: requests.Session, c: dict) -> str:
+    """stucoursemiddle 302 落地 URL（enc 现铸，每次现取）。偶发限流重试。"""
+    last = None
+    for i in range(3):
+        try:
+            r = session.get("https://mooc1.huuc.edu.cn/visit/stucoursemiddle",
+                            params={"courseid": c["cid"], "clazzid": c["clazz"],
+                                    "cpi": c["cpi"], "ismooc2": "1", "ut": "s",
+                                    "redirect": "1"},
+                            timeout=40, allow_redirects=True)
+            if "mycourse/stu" in r.url:
+                return r.url
+            last = RuntimeError(f"302 落地异常: {r.url[:100]}")
+        except requests.RequestException as e:
+            last = e
+        log(f"  stucoursemiddle 第{i + 1}次失败: {str(last)[:60]}，{5 * (i + 1)}s 后重试")
+        time.sleep(5 * (i + 1))
+    raise last
+
+
+# ---------------------------------------------------------------------------
+# 页面级工具
+# ---------------------------------------------------------------------------
+def goto_chapter_tree(page: Page) -> Frame:
+    """打开 stu 页 → 点「章节」→ 返回章节树所在 frame。"""
+    try:
+        page.locator("a:has-text('章节')").first.click(timeout=8000)
+    except Exception:
+        pass  # 部分课程默认就在章节页
+    page.wait_for_timeout(5000)
+    tree = None
+    for f in page.frames:
+        try:
+            if f.locator(".chapter_item").count():
+                tree = f
+                break
+        except Exception:
+            continue
+    if tree is None:
+        raise RuntimeError("章节树 frame 未找到")
+    page.wait_for_timeout(2000)
+    return tree
+
+
+def unfinished_nodes(tree: Frame) -> list[dict]:
+    """章节树里未完成节点（同块内无 icon_yiwanc）。"""
+    html = tree.content()
+    ms = list(re.finditer(
+        r'<div class="chapter_item"[^>]*id="cur(\d+)"[^>]*title="([^"]*)"', html))
+    out = []
+    for i, m in enumerate(ms):
+        end = ms[i + 1].start() if i + 1 < len(ms) else len(html)
+        if "icon_yiwanc" not in html[m.start():end]:
+            out.append({"kid": m.group(1), "title": m.group(2)})
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 视频挂机
+# ---------------------------------------------------------------------------
+def watch_video(page: Page, deadline_ts: float) -> bool:
+    """找 video frame，videojs API 触发播放（裸 video.play() 在 preload=none
+    时被吞，videojs 实证有效），挂机到 ended。返回是否刷完。"""
+    video_frame = None
+    for f in page.frames:
+        try:
+            if "video" in f.url and f.locator("video").count():
+                video_frame = f
+                break
+        except Exception:
+            continue
+    if video_frame is None:  # 兜底：任意含 video 的 frame
+        for f in page.frames:
+            try:
+                if f.locator("video").count():
+                    video_frame = f
+                    break
+            except Exception:
+                continue
+    if video_frame is None:
+        log("  无 video 元素")
+        return False
+
+    # videojs 播放器 API：muted + play + 防暂停 + ready 重试
+    started = video_frame.evaluate("""() => {
+        try {
+            let pl = null;
+            if (window.videojs && typeof videojs.getPlayers === 'function') {
+                const ps = videojs.getPlayers();
+                pl = ps[Object.keys(ps)[0]];
+            }
+            if (!pl && window.player && window.player.play) pl = window.player;
+            const v = document.querySelector('video');
+            if (!pl && !v) return 'no-player';
+            const kick = () => {
+                if (pl) { pl.muted(true); pl.play().catch(() => {}); }
+                else { v.muted = true; v.play().catch(() => {}); }
+            };
+            if (pl) {
+                pl.muted(true);
+                if (!pl._cxKeepAlive) {
+                    pl._cxKeepAlive = true;
+                    pl.on('pause', () => { if (!pl.ended()) kick(); });
+                }
+                pl.ready(kick);
+            }
+            kick();
+            if (v && !v._cxKeepAlive) {
+                v._cxKeepAlive = true;
+                v.addEventListener('pause', () => { if (!v.ended) {
+                    if (window.videojs) { const ps = videojs.getPlayers();
+                        const p2 = ps[Object.keys(ps)[0]]; if (p2) p2.play().catch(() => {}); }
+                    else v.play().catch(() => {}); } });
+            }
+            if (pl && pl.load) try { pl.load(); } catch (e) {}
+            return 'kicked';
+        } catch (e) { return 'ERR ' + e.message; }
+    }""")
+    log(f"  启动播放: {started}")
+
+    # 等元数据（MSE/延迟加载：play 后 duration 才从 NaN 变有效值）
+    duration = 0.0
+    for _ in range(36):
+        try:
+            duration = video_frame.locator("video").first.evaluate(
+                "el => el.duration") or 0
+            if duration == duration and duration > 0:  # 非 NaN
+                break
+        except Exception:
+            pass
+        page.wait_for_timeout(5000)
+    if not (duration == duration and duration > 0):
+        log("  video duration 拿不到，跳过")
+        return False
+    if time.time() + duration > deadline_ts:
+        log(f"  时长 {duration:.0f}s 超出本轮预算，留下一轮")
+        return False
+
+    log(f"  挂机开始 dur={duration:.0f}s")
+    vloc = video_frame.locator("video").first
+    start = time.time()
+    while time.time() - start < VIDEO_MAX_SEC:
+        page.wait_for_timeout(PER_VIDEO_POLL * 1000)
+        try:
+            st = vloc.evaluate(
+                "el => ({t: el.currentTime, e: el.ended, p: el.paused})")
+        except Exception:
+            return False  # frame detached（可能已完成切换）
+        remain = duration - st["t"]
+        log(f"  进度 {st['t']:.0f}/{duration:.0f}s paused={st['p']} ended={st['e']}")
+        if st["e"] or remain <= 2:
+            log("  视频完成")
+            return True
+        if time.time() + remain + 60 > deadline_ts:
+            log("  预算将尽，退出本轮（下轮续刷）")
+            return False
+        if st["p"]:
+            try:
+                video_frame.evaluate("""() => {
+                    try {
+                        const ps = videojs.getPlayers();
+                        const pl = ps[Object.keys(ps)[0]];
+                        if (pl) { pl.muted(true); pl.play().catch(() => {}); return; }
+                    } catch (e) {}
+                    const v = document.querySelector('video');
+                    if (v) v.play().catch(() => {});
+                }""")
+            except Exception:
+                return False
+    return False
+
+
+# ---------------------------------------------------------------------------
+# AI 客户端（OpenAI 兼容，dsh-our-free-model 本地网关）
+# ---------------------------------------------------------------------------
+def ai_answer(question: str, options: list[str]) -> str | None:
+    """返回答案文本（单/多选用逗号连接，判断题返回选项原文）；失败返回 None。"""
+    base = os.environ.get("AI_BASE_URL", "http://127.0.0.1:18900/v1")
+    model = os.environ.get("AI_MODEL", "gpt-4o-mini")
+    opts = "\n".join(f"{chr(65 + i)}. {o}" for i, o in enumerate(options))
+    prompt = (f"回答以下题目。只输出答案字母（多选用逗号分隔，如 A,C）；"
+              f"若是判断题输出选项原文。\n题目：{question}\n{opts}")
+    try:
+        r = requests.post(f"{base}/chat/completions", timeout=60, json={
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0,
+        }, headers={"Authorization": "Bearer local"})
+        data = r.json()
+        return (data["choices"][0]["message"]["content"] or "").strip()
+    except Exception as e:
+        log(f"  AI 调用失败: {str(e)[:80]}")
+        return None
+
+
+def match_options(answer: str, options: list[str]) -> list[int]:
+    """AI 答案 → 选项下标（字母/文本模糊匹配）。"""
+    ans = answer.strip()
+    picks: list[int] = []
+    if re.fullmatch(r"[A-Za-z](\s*,\s*[A-Za-z])*", ans):
+        for ch in re.findall(r"[A-Za-z]", ans):
+            idx = ord(ch.upper()) - 65
+            if 0 <= idx < len(options):
+                picks.append(idx)
+        if picks:
+            return picks
+    for i, o in enumerate(options):
+        if o and (o in ans or ans in o):
+            picks.append(i)
+    if not picks:  # 判断题兜底：对/错关键词
+        pos = any(k in ans for k in ("对", "正确", "√", "是"))
+        neg = any(k in ans for k in ("错", "错误", "×", "否"))
+        if pos and not neg and len(options) >= 2:
+            picks = [0] if any(k in options[0] for k in ("对", "正确", "√")) else [1]
+        elif neg and not pos and len(options) >= 2:
+            picks = [1] if any(k in options[0] for k in ("对", "正确", "√")) else [0]
+    return picks
+
+
+# ---------------------------------------------------------------------------
+# 章节测验答题（选择器依据 ocs.user.js:19468-19544）
+# ---------------------------------------------------------------------------
+def solve_quiz(page: Page, frame: Frame) -> str:
+    """对含 .TiMu 的 work frame 答题。返回结果摘要。"""
+    timu = frame.locator(".TiMu")
+    n = timu.count()
+    if not n:
+        return "无题目"
+    log(f"  章节测验：{n} 题")
+    filled = skipped = 0
+    for i in range(n):
+        q = timu.nth(i)
+        try:
+            title = (q.locator(".Zy_TItle .clearfix").first
+                     .inner_text(timeout=4000).strip())
+        except Exception:
+            try:
+                title = q.locator(".firstUlList").first.inner_text(timeout=3000).strip()
+            except Exception:
+                skipped += 1
+                continue
+        title = re.sub(r"^\d+[。、.]\s*", "", title)
+        title = re.sub(r"（\d+\.\d+分?）?", "", title).strip()
+        try:
+            ttype = int(q.locator('input[id^="answertype"]').first
+                        .evaluate("el => el.value"))
+        except Exception:
+            ttype = -1
+        # 选项文本
+        opts: list[str] = []
+        opt_loc = q.locator("ul li .after, ul li label:not(.before)")
+        for j in range(opt_loc.count()):
+            t = opt_loc.nth(j).inner_text().strip()
+            t = re.sub(r"^[A-Za-z][.、．]\s*", "", t)
+            if t:
+                opts.append(t)
+        kind = _type_map.get(ttype, "completion" if ttype in (2, 4, 5, 6, 7, 8, 9, 10) else "?")
+        log(f"  Q{i + 1}[{kind}] {title[:40]}")
+        ans = ai_answer(title, opts if kind != "completion" else [])
+        if not ans:
+            skipped += 1
+            continue
+        try:
+            if kind in ("single", "multiple", "judgement"):
+                picks = match_options(ans, opts)
+                if not picks:
+                    skipped += 1
+                    continue
+                lis = q.locator("ul li")
+                for p in picks:
+                    if p < lis.count():
+                        label = lis.nth(p).locator("label:not(.before)").first
+                        label.click(timeout=4000)
+                        page.wait_for_timeout(300)
+                filled += 1
+            elif kind == "completion":
+                ta = q.locator("textarea").first
+                if ta.count():
+                    ta.fill(ans[:500])
+                    try:
+                        q.locator("[onclick*=saveQuestion]").first.click(timeout=3000)
+                    except Exception:
+                        pass
+                    filled += 1
+                else:
+                    skipped += 1
+            else:
+                skipped += 1
+        except Exception as e:
+            log(f"  填写失败: {str(e)[:60]}")
+            skipped += 1
+    # 提交（保守：按钮存在才点，确认弹窗跟随）
+    submitted = False
+    for f in page.frames:
+        try:
+            btn = f.locator("text=/^提交/").first
+            if btn.count():
+                btn.click(timeout=3000)
+                page.wait_for_timeout(2000)
+                for f2 in page.frames:
+                    try:
+                        ok = f2.locator("text=/^确定/").first
+                        if ok.count():
+                            ok.click(timeout=2000)
+                            submitted = True
+                            break
+                    except Exception:
+                        continue
+                break
+        except Exception:
+            continue
+    state = "已提交" if submitted else "已填写未提交（无提交按钮）"
+    log(f"  测验完成: 填 {filled} 跳 {skipped}，{state}")
+    return f"填{filled}/跳{skipped}/{state}"
+
+
+def handle_pop_quiz(page: Page) -> None:
+    """视频弹题（.ans-videoquiz-opt）：AI 一次，失败点第一个。"""
+    for f in page.frames:
+        try:
+            quiz = f.locator(".ans-videoquiz-opt")
+            if not quiz.count():
+                continue
+            opts = [quiz.nth(i).inner_text().strip() for i in range(quiz.count())]
+            ans = ai_answer("视频弹出题目（题干未知，凭选项常识选）", opts)
+            idx = match_options(ans, opts) if ans else []
+            target = quiz.nth(idx[0] if idx else 0)
+            try:
+                target.locator("xpath=..").locator("label input").first.click(timeout=2000)
+            except Exception:
+                target.click(timeout=3000)
+            try:
+                f.locator(".ans-videoquiz-submit, [class*=videoquiz] button").first.click(timeout=2000)
+            except Exception:
+                pass
+            log("  视频弹题已处理")
+        except Exception:
+            continue
+
+
+# ---------------------------------------------------------------------------
+# 主流程
+# ---------------------------------------------------------------------------
+def run_course(page: Page, session: requests.Session, c: dict,
+               deadline_ts: float) -> dict:
+    """每轮重进章节页取实时未完成列表（视频结束后页面跳转/iframe 重建，
+    重进是最稳的方式）；无任务点可处理的节点计死账跳过，防死循环。"""
+    stat = {"course": c["name"], "videos": 0, "quizzes": 0, "left": 0, "err": ""}
+    dead_kids: set[str] = set()
+    fail_counts: dict[str, int] = {}
+    try:
+        while time.time() < deadline_ts:
+            page.goto(course_stu_url(session, c), timeout=60000)
+            page.wait_for_timeout(4000)
+            tree = goto_chapter_tree(page)
+            nodes = [n for n in unfinished_nodes(tree)
+                     if n["kid"] not in dead_kids]
+            stat["left"] = len(nodes)
+            if not nodes:
+                log(f"[{c['name']}] 本轮无可刷任务点（全部完成或暂不可处理）")
+                return stat
+            log(f"[{c['name']}] 未完成节点 {len(nodes)} 个")
+            progressed = False
+            for node in nodes:
+                if time.time() > deadline_ts:
+                    log("预算耗尽，退出本轮")
+                    return stat
+                log(f"→ 节点 {node['title'][:30]}")
+                tree.locator(f'.chapter_item[id="cur{node["kid"]}"]').first.click()
+                page.wait_for_timeout(7000)
+                # 卡片页 frame 里找 video / work
+                video_frame = None
+                quiz_frame = None
+                for f in page.frames:
+                    try:
+                        if f.locator("video").count() and "video" in f.url:
+                            video_frame = f
+                        elif f.locator(".TiMu").count():
+                            quiz_frame = f
+                    except Exception:
+                        continue
+                if video_frame is not None:
+                    if watch_video(page, deadline_ts):
+                        stat["videos"] += 1
+                        progressed = True
+                    else:
+                        n = fail_counts.get(node["kid"], 0) + 1
+                        fail_counts[node["kid"]] = n
+                        if n >= 2:
+                            log("  视频连续启动失败 2 次，记死账")
+                            dead_kids.add(node["kid"])
+                    handle_pop_quiz(page)
+                elif quiz_frame is not None and time.time() < deadline_ts:
+                    solve_quiz(page, quiz_frame)
+                    stat["quizzes"] += 1
+                    progressed = True
+                else:
+                    log("  节点无视频无测验（文档或状态延迟），记死账")
+                    dead_kids.add(node["kid"])
+                    continue
+                break  # 处理了一个节点 → 重进章节页刷新状态
+            if not progressed:
+                # 所有未完成节点都无视频无测验（状态延迟），防死循环退出
+                if stat["left"] and not stat["videos"] and not stat["quizzes"]:
+                    log("  无可处理节点，退出（状态延迟可下轮重试）")
+                    return stat
+    except Exception as e:
+        stat["err"] = str(e)[:120]
+        log(f"[{c['name']}] 异常: {stat['err']}")
+    return stat
+
+
+def main() -> None:
+    user = os.environ.get("CX_PHONE", "")
+    pwd = os.environ.get("CX_PASSWORD", "")
+    only = os.environ.get("CX_COURSE", "")  # 指定课程名（试水用）
+    if not (user and pwd):
+        print("缺少 CX_PHONE / CX_PASSWORD", file=sys.stderr)
+        sys.exit(1)
+    deadline = time.time() + RUN_BUDGET_MIN * 60
+    session = build_session(user, pwd)
+    courses = list_courses(session)
+    log(f"课程 {len(courses)} 门")
+    results = []
+    with sync_playwright() as p:
+        b = p.chromium.launch(
+            headless=True,
+            args=["--mute-audio", "--no-sandbox",
+                  "--autoplay-policy=no-user-gesture-required"])
+        ctx = b.new_context(user_agent=UA, viewport={"width": 1440, "height": 900})
+        ctx.add_cookies(cookies_for_browser(session))
+        page = ctx.new_page()
+        for c in courses:
+            if time.time() > deadline:
+                break
+            if only and only not in c["name"]:
+                continue
+            results.append(run_course(page, session, c, deadline))
+        b.close()
+    summary = json.dumps(results, ensure_ascii=False)
+    log("汇总: " + summary)
+    with open("/tmp/cx-summary.json", "w", encoding="utf-8") as f:
+        f.write(summary)
+    # 通知：有完成量或异常才推（FS_WEBHOOK 未配置静默跳过，见 notify_feishu.js）
+    interesting = [r for r in results if r["videos"] or r["quizzes"] or r["err"]]
+    if interesting:
+        msg = "; ".join(f"{r['course']}: 视频{r['videos']} 测验{r['quizzes']}"
+                        + (f" ERR:{r['err']}" if r["err"] else "")
+                        for r in interesting)
+        os.system(f'node scripts/notify_feishu.js "{msg[:500]}"')
+
+
+if __name__ == "__main__":
+    main()
