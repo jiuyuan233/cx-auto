@@ -1,8 +1,8 @@
 {
- "updated_at": "2026-12-03 12:17",
- "videos": 20,
- "quizzes": 0,
- "finished": 1,
+ "updated_at": "2026-12-03 19:30",
+ "videos": 10,
+ "quizzes": 2,
+ "finished": 0,
  "courses": [
   {
    "course": "大学生职业生涯与发展规划",
@@ -42,7 +42,7 @@
   },
   {
    "course": "建筑环境与能源应用工程概论",
-   "videos": 12,
+   "videos": 0,
    "quizzes": 0,
    "left": 0,
    "done_pt": 17,
@@ -71,7 +71,7 @@
    "course": "建筑环境与能源应用工程虚拟教研室",
    "videos": 0,
    "quizzes": 0,
-   "left": 76,
+   "left": 74,
    "done_pt": 2,
    "total_pt": 123,
    "err": ""
@@ -87,9 +87,9 @@
   },
   {
    "course": "大学生心理健康教育（智慧课程）",
-   "videos": 8,
-   "quizzes": 0,
-   "left": 249,
+   "videos": 10,
+   "quizzes": 2,
+   "left": 247,
    "done_pt": 34,
    "total_pt": 257,
    "err": ""
@@ -98,7 +98,7 @@
    "course": "新世纪大学英语综合教程(一)",
    "videos": 0,
    "quizzes": 0,
-   "left": 27,
+   "left": 28,
    "done_pt": 0,
    "total_pt": 57,
    "err": ""
@@ -125,10 +125,10 @@
    "course": "军事理论课教学",
    "videos": 0,
    "quizzes": 0,
-   "left": 0,
-   "done_pt": 0,
-   "total_pt": 0,
-   "err": ""
+   "left": null,
+   "done_pt": null,
+   "total_pt": null,
+   "err": "本轮预算未及"
   }
  ]
 }
