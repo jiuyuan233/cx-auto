@@ -7,12 +7,12 @@ on:
         description: "接力轮次（relay.py 自动递增）"
         default: "1"
   schedule:
-    # 北京时间 08:30 / 13:30 / 18:30（UTC 需减 8）——08:30 为当日启动轮，
-    # 后续轮由 relay.py 接力（cron 高峰延迟可达 1h+）；13:30/18:30 仅作
-    # 接力链断裂时的保险点火，深夜不刷
-    - cron: "30 0 * * *"
-    - cron: "30 5 * * *"
-    - cron: "30 10 * * *"
+    # 北京时间（UTC 需减 8）。错峰分钟 37 避开整点高峰（官方文档：整点
+    # 附近 schedule 会被延迟/丢弃）。08:37 当日启动轮，后续由 cx-relay
+    # 接力链接管；13:37/18:37 仅作接力链断裂时的保险点火，深夜不刷
+    - cron: "37 0 * * *"
+    - cron: "37 5 * * *"
+    - cron: "37 10 * * *"
 
 permissions:
   contents: write
@@ -25,7 +25,7 @@ concurrency:
 jobs:
   watch:
     runs-on: ubuntu-latest
-    timeout-minutes: 100
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -71,6 +71,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CHAIN_ROUND: ${{ github.event.inputs.chain_round || '1' }}
         run: python scripts/relay.py
+
+      - name: 触发接力器（接力链自动续到 21:30）
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          curl -s -o /dev/null -w "relay-dispatch HTTP %{http_code}\n" -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/actions/workflows/cx-relay.yml/dispatches" \
+            -d '{"ref":"main"}'
 
       - name: 飞书通知
         if: always()

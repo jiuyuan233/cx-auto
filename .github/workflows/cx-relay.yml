@@ -1,0 +1,37 @@
+name: 接力器
+
+# 模式对齐 personal-assistant relay.yml（仅参考其设计，该仓库未做任何修改）：
+# cx-watch.yml 每轮刷课（40 分钟）结束时 dispatch 本接力器 → 本接力器睡
+# 20-35 分钟（随机，模拟人类间歇）→ 触发下一轮 cx-watch + 下一棒接力。
+# 双路并存：接力链主路 / 错峰 cron 兜底（链断自动重建）。
+#
+# 防失控（沿用 pa 三道闸思路）：
+# 1. 独立并发组 cx-relay + cancel-in-progress: true —— 链条数恒 ≤1；
+# 2. 刷课走 cx-watch 串行组（cancel-in-progress: false 排队）——重复触发无害；
+# 3. relay.py 北京时间 21:30 硬停 + 15 轮上限——深夜不刷、防异常失控。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+concurrency:
+  group: cx-relay
+  cancel-in-progress: true
+
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 休息 20-35 分钟（分段 sleep 打日志防假死）
+        run: python scripts/relay_rest.py
+
+      - name: 触发下一轮刷课 + 下一棒接力
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: python scripts/relay.py

@@ -610,14 +610,8 @@ def run_course(page: Page, session: requests.Session, c: dict,
 
 
 def main() -> None:
-    # 接力模式：cron 只启动当天第一轮，后续轮由 relay.py dispatch；
-    # 接力轮（round>1）开头休息 20-35 分钟，模拟人类间歇学习节奏
-    import random
-    chain_round = int(os.environ.get("CHAIN_ROUND", "1"))
-    if chain_round > 1:
-        rest = random.randint(20, 35)
-        log(f"接力第 {chain_round} 轮，休息 {rest} 分钟后开始")
-        time.sleep(rest * 60)
+    # 接力模式：cron 只启动当天第一轮，轮间休息由 cx-relay.yml 承担
+    # （relay_rest.py 睡 20-35 分钟），本 job 只专注刷课
     user = os.environ.get("CX_PHONE", "")
     pwd = os.environ.get("CX_PASSWORD", "")
     only = os.environ.get("CX_COURSE", "")  # 指定课程名（试水用）
