@@ -63,6 +63,19 @@ jobs:
             git commit -m "chore(status): 课程状态快照 $(TZ=Asia/Shanghai date +'%F %H:%M')"
           git push
 
+      - name: 飞书通知（push-message.txt 非空才发——决策在 cx_watcher 账本层）
+        if: always()
+        env:
+          FS_WEBHOOK: ${{ secrets.FS_WEBHOOK }}
+          NOTIFY_TITLE: "cx-auto"
+          NOTIFY_KIND: "cx"
+        run: |
+          if [ -s /tmp/push-message.txt ]; then
+            node scripts/notify_feishu.js "$(cat /tmp/push-message.txt)"
+          else
+            echo "常规成功静默轮，无待推内容"
+          fi
+
       - name: 触发接力器（接力链自动续到 21:30）
         if: always()
         env:

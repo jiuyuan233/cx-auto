@@ -23,7 +23,7 @@ import base64
 import json
 import os
 import re
-import subprocess
+
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -43,6 +43,9 @@ CST = timezone(timedelta(hours=8))
 NIGHT_START = (21, 30)   # 北京时间 21:30 后不刷
 MORNING_START = (8, 15)  # 08:15 前不刷
 DEDUP_WINDOW_MIN = 15    # 距上次运行 <15 分钟的班次空转退出（pa pushed 记账思路）
+RUNTIME_PATH = "data/runtime.json"
+PUSH_FILE = "/tmp/push-message.txt"
+COURSE_RETRY_MIN = 45    # 单门课两次尝试最小间隔（班周期 ~95 分钟，实际靠排序轮转）
 VIDEO_MAX_SEC = int(os.environ.get("VIDEO_MAX_SEC", "7200"))
 WATCH_INTERVAL = 30
 PER_VIDEO_POLL = 15
@@ -614,24 +617,65 @@ def run_course(page: Page, session: requests.Session, c: dict,
     return stat
 
 
+def load_runtime() -> dict:
+    try:
+        rt = json.load(open(RUNTIME_PATH, encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        rt = {}
+    for k in ("last_try", "last_ok", "errors", "pushed", "progress"):
+        rt.setdefault(k, {})
+    return rt
+
+
+def save_runtime(rt: dict) -> None:
+    os.makedirs("data", exist_ok=True)
+    with open(RUNTIME_PATH, "w", encoding="utf-8") as f:
+        json.dump(rt, f, ensure_ascii=False, indent=1)
+
+
+def parse_iso(s: str | None) -> datetime | None:
+    try:
+        return datetime.fromisoformat(s)
+    except (TypeError, ValueError):
+        return None
+
+
+def due_courses(rt: dict, courses: list[dict], now: datetime) -> list[dict]:
+    """tick 决策（pa due_collectors 同思路，纯函数可离线验证）：
+    单门课距上次尝试 < COURSE_RETRY_MIN 分钟 → 跳过（失败不烧风控）；
+    到期的按「有错误优先、最久未试优先」排序——预算内刷不完的公平轮转。"""
+    items = []
+    for c in courses:
+        k = c["cid"] + c["clazz"]
+        last = parse_iso(rt.get("last_try", {}).get(k))
+        gap = (now - last).total_seconds() / 60 if last else 10 ** 9
+        if gap < COURSE_RETRY_MIN:
+            continue
+        items.append((0 if k in rt.get("errors", {}) else 1, -gap, c))
+    items.sort(key=lambda t: (t[0], t[1]))
+    return [t[2] for t in items]
+
+
 def main() -> None:
-    # tick 门禁（pa assistant.yml 的 pushed 记账 + 夜间不刷同款思路）：
-    # 夜间班次直接跳过；距上次运行 <55 分钟的重复班次空转退出（排队不堆积）
+    # tick 门禁改账本驱动（pa 同思路）：所有决策读 data/runtime.json，
+    # 夜间跳过 / 去重空转 / 到期课程调度 / 通知记账补发，班次本身无状态
     now = datetime.now(CST)
+    rt = load_runtime()
+    iso = now.isoformat(timespec="seconds")
     cur = (now.hour, now.minute)
     if cur >= NIGHT_START or cur < MORNING_START:
         log(f"北京时间 {now:%H:%M} 夜间时段（21:30-08:15），本班次跳过")
+        rt["last_tick"] = iso
+        save_runtime(rt)
         return
-    try:
-        last = datetime.strptime(
-            json.load(open("data/status.json", encoding="utf-8"))["updated_at"],
-            "%Y-%m-%d %H:%M").replace(tzinfo=CST)
-        gap = (now - last).total_seconds() / 60
-        if gap < DEDUP_WINDOW_MIN:
-            log(f"距上一班仅 {gap:.0f} 分钟（<{DEDUP_WINDOW_MIN}），本班次空转退出")
-            return
-    except FileNotFoundError:
-        pass
+    last_tick = parse_iso(rt.get("last_tick"))
+    if last_tick and (now - last_tick).total_seconds() / 60 < DEDUP_WINDOW_MIN:
+        log(f"距上一班仅 {(now - last_tick).total_seconds() / 60:.0f} 分钟"
+            f"（<{DEDUP_WINDOW_MIN}），本班次空转退出")
+        rt["last_tick"] = iso
+        save_runtime(rt)
+        return
+    rt["last_tick"] = iso
     user = os.environ.get("CX_PHONE", "")
     pwd = os.environ.get("CX_PASSWORD", "")
     only = os.environ.get("CX_COURSE", "")  # 指定课程名（试水用）
@@ -641,8 +685,13 @@ def main() -> None:
     deadline = time.time() + RUN_BUDGET_MIN * 60
     session = build_session(user, pwd)
     courses = list_courses(session)
-    log(f"课程 {len(courses)} 门")
+    todo = due_courses(rt, courses, now)
+    if only:
+        todo = [c for c in todo if only in c["name"]]
+    log(f"到期课程 {len(todo)}/{len(courses)} 门："
+        + "、".join(c["name"][:10] for c in todo[:8]))
     results = []
+    handled: set[str] = set()
     with sync_playwright() as p:
         b = p.chromium.launch(
             headless=True,
@@ -651,61 +700,79 @@ def main() -> None:
         ctx = b.new_context(user_agent=UA, viewport={"width": 1440, "height": 900})
         ctx.add_cookies(cookies_for_browser(session))
         page = ctx.new_page()
-        for c in courses:
+        for c in todo:
             if time.time() > deadline:
-                # 预算耗尽：剩余课程以占位记录补进结果，保证看板 14 门全显示
-                # （实证：上轮高数 A 耗尽预算，第 14 位军事理论课教学被 break
-                # 跳过导致 README 少一行）
-                if not (only and only not in c["name"]):
-                    results.append({"course": c["name"], "videos": 0,
-                                    "quizzes": 0, "left": None,
-                                    "done_pt": None, "total_pt": None,
-                                    "err": "本轮预算未及"})
-                continue
-            if only and only not in c["name"]:
-                continue
-            results.append(run_course(page, session, c, deadline))
+                break
+            k = c["cid"] + c["clazz"]
+            rt["last_try"][k] = iso
+            stat = run_course(page, session, c, deadline)
+            stat["key"] = k
+            results.append(stat)
+            handled.add(k)
+            if stat["err"]:
+                rt["errors"][k] = stat["err"]
+            else:
+                rt["last_ok"][k] = iso
+                rt["errors"].pop(k, None)
+            rt["progress"][k] = {"name": c["name"], "left": stat["left"],
+                                 "done": stat["done_pt"], "total": stat["total_pt"]}
         b.close()
-    summary = json.dumps(results, ensure_ascii=False)
-    log("汇总: " + summary)
-    with open("/tmp/cx-summary.json", "w", encoding="utf-8") as f:
-        f.write(summary)
-    # 课程状态快照（README 看板数据源，update_readme.py 渲染，workflow 自动提交）
+    # 看板快照（全量：本轮结果 + 账本 progress 合并；未到期的课按账本显示）
+    results_by_key = {r["key"]: r for r in results}
+    snap_courses = []
+    for c in courses:
+        k = c["cid"] + c["clazz"]
+        if k in results_by_key:
+            snap_courses.append(results_by_key[k])
+        else:
+            prog = rt["progress"].get(k) or {}
+            snap_courses.append({"course": c["name"], "videos": 0, "quizzes": 0,
+                                 "left": prog.get("left"),
+                                 "done_pt": prog.get("done"),
+                                 "total_pt": prog.get("total"),
+                                 "err": "" if prog else "本轮预算未及"})
     snap = {
-        "updated_at": datetime.now(CST).strftime("%Y-%m-%d %H:%M"),
+        "updated_at": now.strftime("%Y-%m-%d %H:%M"),
         "videos": sum(r["videos"] for r in results),
         "quizzes": sum(r["quizzes"] for r in results),
-        "finished": sum(1 for r in results
-                        if r["left"] == 0 and (r["videos"] or r["quizzes"])),
-        "courses": results,
+        "courses": snap_courses,
     }
     os.makedirs("data", exist_ok=True)
     with open("data/status.json", "w", encoding="utf-8") as f:
         json.dump(snap, f, ensure_ascii=False, indent=1)
-    # 通知（用户 2026-12-02 定稿粒度：一门课全部任务点刷完才推；异常必推；
-    # 中途进度不推——防飞书重复轰炸。FS_WEBHOOK 未配置时 notify_feishu.js 静默跳过）
-    finished = [r for r in results
-                if r["left"] == 0 and (r["videos"] or r["quizzes"])]
-    for r in finished:
-        prog = (f"，总进度 {r['done_pt']}/{r['total_pt']}"
-                if r.get("total_pt") is not None else "")
-        notify(f"🎉《{r['course']}》全部任务点已刷完"
-               f"（本轮视频 {r['videos']} 个、测验 {r['quizzes']} 个{prog}）")
-    errs = [r for r in results if r["err"]]
-    if errs:
-        notify("⚠️ 刷课异常: "
-               + "; ".join(f"{r['course']}: {r['err']}" for r in errs)[:400])
+    # 通知（记账式，pa due_pushes 同思路）：课程已知完成（left==0 且
+    # total>0）且 pushed 无记录 → 发 + 记账。当班发送失败时文件仍在、
+    # 下一班补发扫描会再命中——消灭「永久错过」；记账后永不重复。
+    today = now.date().isoformat()
+    msgs: list[str] = []
+    for r in snap_courses:
+        k = r.get("key", "")
+        if k and r["left"] == 0 and r.get("total_pt") and k not in rt["pushed"]:
+            prog = (f"，总进度 {r['done_pt']}/{r['total_pt']}"
+                    if r.get("total_pt") is not None else "")
+            inc = []
+            if r["videos"]:
+                inc.append(f"本轮视频 {r['videos']} 个")
+            if r["quizzes"]:
+                inc.append(f"测验 {r['quizzes']} 个")
+            detail = "、".join(inc)
+            msgs.append(f"🎉《{r['course']}》全部任务点已刷完"
+                        + (f"（{detail}{prog}）" if detail else f"（{prog}）"))
+            rt["pushed"][k] = today
+    if rt["errors"]:
+        msgs.append("⚠️ 刷课异常: "
+                    + "; ".join(f"{p.get('name', k)}: {v}"
+                                for k, v in list(rt["errors"].items()))[:400])
+    if msgs:
+        with open(PUSH_FILE, "w", encoding="utf-8") as f:
+            f.write("\n".join(msgs))
+        log(f"待推内容 {len(msgs)} 条 → {PUSH_FILE}")
+    else:
+        log("常规成功静默轮，无待推内容")
+    log(f"本轮: 视频 {snap['videos']} 测验 {snap['quizzes']}，"
+        f"处理 {len(results)}/{len(courses)} 门")
+    save_runtime(rt)
 
-
-def notify(msg: str) -> None:
-    env = {**os.environ, "NOTIFY_KIND": "cx"}
-    try:
-        subprocess.run(["node", "scripts/notify_feishu.js", msg],
-                       check=False, timeout=30, env=env)
-    except FileNotFoundError:
-        log("本地无 node，跳过通知（Actions runner 自带）")
-    except Exception as e:
-        log(f"通知调用失败: {str(e)[:60]}")
 
 
 if __name__ == "__main__":

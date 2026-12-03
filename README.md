@@ -43,23 +43,30 @@
 ## 运行
 
 - **tick 模式（照搬 personal-assistant）**：每小时北京 :37 错峰一班
-  （避开整点高峰），全天候；接力器（cx-relay.yml）睡 10 分钟后触发下一班
+  （避开整点高峰），全天候；接力器（cx-relay.yml）睡 45 分钟后触发下一班
   tick + 下一棒接力，双路并存、链断自动重建
-- **两道门禁**（cx_watcher.py 开头）：夜间班次（北京 21:30-08:15）直接跳过
-  ——深夜不刷；距上一班 <15 分钟的重复班次空转退出——排队不堆积
+- **账本驱动调度（data/runtime.json）**：每班 tick 落盘
+  last_tick / last_try / last_ok / errors / pushed / progress，
+  下一班的所有决策读账本，班次本身无状态：
+  - 夜间门禁：北京 21:30-08:15 的班次直接跳过（深夜不刷）
+  - 去重门禁：距上一班 <15 分钟空转退出（排队不堆积）
+  - 课程调度：单门课距上次尝试 <45 分钟跳过；到期的按「有错误优先、
+    最久未试优先」排序，单班 40 分钟预算内公平轮转，刷不完下一班继续
+- **通知记账**：课程已知完成（left==0）且账本无记录 → 推飞书卡片并记账；
+  当班发送失败时下一班补发扫描会再命中（消灭「永久错过」）；记账后永不重复
 - Actions 页面 Run workflow 可手动触发
-- 单班预算 40 分钟（RUN_BUDGET_MIN），刷不完的未完成任务点下一班自动续刷
-- **通知口径**：每完成一整门课才发一条飞书卡片（带总进度 + 日志按钮）；
-  没完成不发、已完成的课空跑不重复发；程序异常才报 ⚠️
+- 单班预算 40 分钟（RUN_BUDGET_MIN）
+- **通知口径**：完全刷完一整门课才推飞书卡片；没完成不发、已记账不重复发；
+  程序异常才报 ⚠️
 
 ## 结构
 
 ```
-scripts/cx_watcher.py     # 主模块：登录→课程→章节树→视频挂机+测验作答→快照
+scripts/cx_watcher.py     # 主模块：登录→账本调度→视频挂机+测验作答→账本落盘
 scripts/update_readme.py  # 渲染 data/status.json → README 课程状态表
 scripts/notify_feishu.js  # 飞书卡片推送（cx 卡头 + 日志按钮）
-.github/workflows/cx-watch.yml  # tick 班次（每小时 :37）
-.github/workflows/cx-relay.yml  # 接力器（睡 25 分钟→下一班+下一棒）
+.github/workflows/cx-watch.yml  # tick 班次（每小时 :37），决策全在账本层
+.github/workflows/cx-relay.yml  # 接力器（睡 45 分钟→下一班+下一棒）
 ```
 
 ## 本地运行
