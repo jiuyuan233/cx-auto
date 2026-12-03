@@ -42,7 +42,7 @@ RUN_BUDGET_MIN = int(os.environ.get("RUN_BUDGET_MIN", "40"))
 CST = timezone(timedelta(hours=8))
 NIGHT_START = (21, 30)   # 北京时间 21:30 后不刷
 MORNING_START = (8, 15)  # 08:15 前不刷
-DEDUP_WINDOW_MIN = 55    # 距上次运行 <55 分钟的班次空转退出（pa pushed 记账思路）
+DEDUP_WINDOW_MIN = 15    # 距上次运行 <15 分钟的班次空转退出（pa pushed 记账思路）
 VIDEO_MAX_SEC = int(os.environ.get("VIDEO_MAX_SEC", "7200"))
 WATCH_INTERVAL = 30
 PER_VIDEO_POLL = 15
