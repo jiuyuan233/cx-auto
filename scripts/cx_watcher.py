@@ -36,9 +36,9 @@ AES_KEY = b"u2oh6Vu^HWe4_AES"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36")
 
-# 运行控制：tick 模式（personal-assistant 同款）——每小时 :37 一班，
-# 单班刷 40 分钟；夜间/去重门禁见 main() 开头
-RUN_BUDGET_MIN = int(os.environ.get("RUN_BUDGET_MIN", "40"))
+# 运行控制：tick 模式（personal-assistant 同款）——班距 85 分钟
+# （relay 睡 20 + tick 65：安装 8 + 刷 55 + 收尾 2），占比 65% 不堆积
+RUN_BUDGET_MIN = int(os.environ.get("RUN_BUDGET_MIN", "55"))
 CST = timezone(timedelta(hours=8))
 NIGHT_START = (21, 30)   # 北京时间 21:30 后不刷
 MORNING_START = (8, 15)  # 08:15 前不刷

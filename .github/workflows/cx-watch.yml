@@ -20,7 +20,9 @@ concurrency:
 jobs:
   watch:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # 卡死必杀（pa：timeout-minutes 25 同思路）：单班 ≈65 分钟（安装 8 +
+    # 刷 55 + 收尾 2），超时必被杀，不会无限堵住接力队列
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
 
