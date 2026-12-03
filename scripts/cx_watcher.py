@@ -302,12 +302,17 @@ def watch_video(page: Page, deadline_ts: float,
 # AI 客户端（OpenAI 兼容，dsh-our-free-model 本地网关）
 # ---------------------------------------------------------------------------
 def ai_answer(question: str, options: list[str]) -> str | None:
-    """返回答案文本（单/多选用逗号连接，判断题返回选项原文）；失败返回 None。"""
+    """返回答案文本（单/多选用逗号连接，判断题返回选项原文）；失败返回 None。
+    无选项（简答/填空）走简答 prompt（job 型节点的问卷/简答题实证）。"""
     base = os.environ.get("AI_BASE_URL", "http://127.0.0.1:18900/v1")
     model = os.environ.get("AI_MODEL", "gpt-4o-mini")
-    opts = "\n".join(f"{chr(65 + i)}. {o}" for i, o in enumerate(options))
-    prompt = (f"回答以下题目。只输出答案字母（多选用逗号分隔，如 A,C）；"
-              f"若是判断题输出选项原文。\n题目：{question}\n{opts}")
+    if options:
+        opts = "\n".join(f"{chr(65 + i)}. {o}" for i, o in enumerate(options))
+        prompt = (f"回答以下题目。只输出答案字母（多选用逗号分隔，如 A,C）；"
+                  f"若是判断题输出选项原文。\n题目：{question}\n{opts}")
+    else:
+        prompt = (f"用 2-3 句话简短回答以下简答题，内容通顺合理即可，"
+                  f"不要输出字母选项。\n题目：{question}")
     try:
         r = requests.post(f"{base}/chat/completions", timeout=60, json={
             "model": model,
@@ -402,9 +407,26 @@ def solve_quiz(page: Page, frame: Frame) -> str:
                         page.wait_for_timeout(300)
                 filled += 1
             elif kind == "completion":
+                filled_now = False
+                # 通道1：textarea（OCS 19536-19538 同款）
                 ta = q.locator("textarea").first
                 if ta.count():
-                    ta.fill(ans[:500])
+                    ta.fill(ans[:800])
+                    filled_now = True
+                # 通道2：富文本编辑器 iframe（UEditor，doHomeWorkNew 简答题，
+                # OCS 19539-19541 同款 contentDocument.body.innerHTML）
+                ifrs = q.locator("iframe")
+                for k in range(ifrs.count()):
+                    try:
+                        cf = ifrs.nth(k).element_handle().content_frame()
+                        if cf is not None:
+                            cf.evaluate(
+                                "a => { if (document.body) "
+                                "document.body.innerHTML = a; }", ans[:800])
+                            filled_now = True
+                    except Exception:
+                        continue
+                if filled_now:
                     try:
                         q.locator("[onclick*=saveQuestion]").first.click(timeout=3000)
                     except Exception:
@@ -562,14 +584,23 @@ def run_course(page: Page, session: requests.Session, c: dict,
                             dead_kids.add(node["kid"])
                             break
                     handle_pop_quiz(page)
-            elif quiz_frame is not None:
+            # 视频与测验不再是互斥分支：job 型任务点（diag_psych5 实证
+            # isPassed=false + OCS 19246 行 attachment.job 分类）要求
+            # 看完视频还需交节点内测验，elif 结构会让测验永远不被处理
+            if video_frames:
+                # 长时间挂机后 iframe 可能已重建，重新扫描拿最新测验引用
+                _, quiz_frame2 = scan_task_frames(page)
+                quiz_frame = quiz_frame2 or quiz_frame
+            if quiz_frame is not None:
                 if quiz_frame.locator(".TiMu").count():
                     solve_quiz(page, quiz_frame)
                     stat["quizzes"] += 1
+                elif video_frames:
+                    log("  测验无待答题目（已完成/已提交），视频已刷")
                 else:
                     log("  测验无待答题目（已完成/已提交），跳过不记死账")
                     dead_kids.add(node["kid"])
-            else:
+            elif not video_frames:
                 log("  节点无视频无测验（纯文档节点），记死账")
                 dead_kids.add(node["kid"])
     except Exception as e:
