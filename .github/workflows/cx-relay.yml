@@ -37,11 +37,18 @@ jobs:
             echo "relay ${i}/90"
           done
 
-      - name: 触发下一班 tick + 下一棒接力
+      - name: 触发下一班 tick + 下一棒接力（夜间 21:30-08:15 自动终止链）
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
+          # 夜间门禁：北京时间 21:30-08:15 不 dispatch，链自然终止，
+          # 明早 :37 cron 班重建（否则接力链 24h 空转烧 runner 时长）
+          H=$(date -u -d '+8 hours' +%H); M=$(date -u -d '+8 hours' +%M)
+          if [ "$H" -ge 21 ] || [ "$H" -lt 8 ] || { [ "$H" -eq 8 ] && [ "$M" -lt 15 ]; }; then
+            echo "北京时间 $H:$M 夜间时段（21:30-08:15），接力链终止，明早 cron 重建"
+            exit 0
+          fi
           curl -s -X POST \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
