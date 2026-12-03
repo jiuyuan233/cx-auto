@@ -46,6 +46,10 @@ jobs:
         env:
           CX_PHONE: ${{ secrets.CX_PHONE }}
           CX_PASSWORD: ${{ secrets.CX_PASSWORD }}
+          # 课程完成/异常通知由 cx_watcher notify() 在本步骤发出，
+          # FS_WEBHOOK 必须在此注入（2026-12-03 实证：漏配导致建环概论
+          # 刷完时通知静默失败，用户未收到）
+          FS_WEBHOOK: ${{ secrets.FS_WEBHOOK }}
         run: python scripts/cx_watcher.py
 
       - name: 更新 README 课程状态看板
@@ -59,13 +63,6 @@ jobs:
             git commit -m "chore(status): 课程状态快照 $(TZ=Asia/Shanghai date +'%F %H:%M')"
           git push
 
-      - name: 接力器（21:30 前自动触发下一轮）
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CHAIN_ROUND: ${{ github.event.inputs.chain_round || '1' }}
-        run: python scripts/relay.py
-
       - name: 触发接力器（接力链自动续到 21:30）
         if: always()
         env:
@@ -77,16 +74,3 @@ jobs:
             -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/$REPO/actions/workflows/cx-relay.yml/dispatches" \
             -d '{"ref":"main"}'
-
-      - name: 飞书通知
-        if: always()
-        env:
-          FS_WEBHOOK: ${{ secrets.FS_WEBHOOK }}
-          NOTIFY_TITLE: "cx-auto"
-          NOTIFY_KIND: "cx"
-          NOTIFY_TASK: "cx-watch"
-          NOTIFY_STATUS: ${{ job.status }}
-          NOTIFY_OUTPUT: ${{ steps.watch.outcome }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          GITHUB_RUN_ID: ${{ github.run_id }}
-        run: node scripts/notify_feishu.js "本轮挂机结束（详细汇总见 Actions 日志）"
