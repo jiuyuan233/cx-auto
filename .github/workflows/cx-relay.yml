@@ -1,14 +1,16 @@
 name: 接力器
 
-# 模式对齐 personal-assistant relay.yml（仅参考其设计，该仓库未做任何修改）：
-# cx-watch.yml 每轮刷课（40 分钟）结束时 dispatch 本接力器 → 本接力器睡
-# 20-35 分钟（随机，模拟人类间歇）→ 触发下一轮 cx-watch + 下一棒接力。
-# 双路并存：接力链主路 / 错峰 cron 兜底（链断自动重建）。
+# 模式照搬 personal-assistant relay.yml（用户 2026-12-03 定调：就按 pa 来）：
+# 每班 cx-watch 刷课结束时 dispatch 本接力器 → 睡 25 分钟 → 触发下一班 tick
+# + 下一棒接力。双路并存（接力链主路 / 每小时 :37 错峰 cron 兜底），链断自动重建。
 #
-# 防失控（沿用 pa 三道闸思路）：
+# 防失控（pa 三道闸）：
 # 1. 独立并发组 cx-relay + cancel-in-progress: true —— 链条数恒 ≤1；
-# 2. 刷课走 cx-watch 串行组（cancel-in-progress: false 排队）——重复触发无害；
-# 3. relay.py 北京时间 21:30 硬停 + 15 轮上限——深夜不刷、防异常失控。
+# 2. tick 走 cx-watch 串行组（cancel-in-progress: false 排队）+ tick 内
+#    去重门禁（cx_watcher.py 读 data/status.json，55 分钟窗口空转退出）
+#    —— 重复触发无害，队列快速消化；
+# 3. tick 内夜间门禁（北京时间 21:30-08:15 直接跳过）——深夜不刷。
+# relay 本体是「sleeps most of the time」的轻量 job，public 仓库免费。
 
 on:
   workflow_dispatch:
@@ -23,15 +25,27 @@ concurrency:
 jobs:
   relay:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - name: 睡 25 分钟（接力间隔；分段 sleep 打日志防假死）
+        run: |
+          for i in $(seq 1 50); do
+            sleep 30
+            echo "relay ${i}/50"
+          done
 
-      - name: 休息 20-35 分钟（分段 sleep 打日志防假死）
-        run: python scripts/relay_rest.py
-
-      - name: 触发下一轮刷课 + 下一棒接力
+      - name: 触发下一班 tick + 下一棒接力
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-        run: python scripts/relay.py
+        run: |
+          curl -s -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/actions/workflows/cx-watch.yml/dispatches" \
+            -d '{"ref":"main"}' -w "tick-dispatch HTTP %{http_code}\n"
+          curl -s -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/actions/workflows/cx-relay.yml/dispatches" \
+            -d '{"ref":"main"}' -w "relay-dispatch HTTP %{http_code}\n"

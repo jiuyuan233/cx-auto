@@ -36,8 +36,13 @@ AES_KEY = b"u2oh6Vu^HWe4_AES"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36")
 
-# 运行控制：接力模式单轮 40 分钟（relay.py 轮间接力），留缓冲；单视频兜底超时
+# 运行控制：tick 模式（personal-assistant 同款）——每小时 :37 一班，
+# 单班刷 40 分钟；夜间/去重门禁见 main() 开头
 RUN_BUDGET_MIN = int(os.environ.get("RUN_BUDGET_MIN", "40"))
+CST = timezone(timedelta(hours=8))
+NIGHT_START = (21, 30)   # 北京时间 21:30 后不刷
+MORNING_START = (8, 15)  # 08:15 前不刷
+DEDUP_WINDOW_MIN = 55    # 距上次运行 <55 分钟的班次空转退出（pa pushed 记账思路）
 VIDEO_MAX_SEC = int(os.environ.get("VIDEO_MAX_SEC", "7200"))
 WATCH_INTERVAL = 30
 PER_VIDEO_POLL = 15
@@ -610,8 +615,23 @@ def run_course(page: Page, session: requests.Session, c: dict,
 
 
 def main() -> None:
-    # 接力模式：cron 只启动当天第一轮，轮间休息由 cx-relay.yml 承担
-    # （relay_rest.py 睡 20-35 分钟），本 job 只专注刷课
+    # tick 门禁（pa assistant.yml 的 pushed 记账 + 夜间不刷同款思路）：
+    # 夜间班次直接跳过；距上次运行 <55 分钟的重复班次空转退出（排队不堆积）
+    now = datetime.now(CST)
+    cur = (now.hour, now.minute)
+    if cur >= NIGHT_START or cur < MORNING_START:
+        log(f"北京时间 {now:%H:%M} 夜间时段（21:30-08:15），本班次跳过")
+        return
+    try:
+        last = datetime.strptime(
+            json.load(open("data/status.json", encoding="utf-8"))["updated_at"],
+            "%Y-%m-%d %H:%M").replace(tzinfo=CST)
+        gap = (now - last).total_seconds() / 60
+        if gap < DEDUP_WINDOW_MIN:
+            log(f"距上一班仅 {gap:.0f} 分钟（<{DEDUP_WINDOW_MIN}），本班次空转退出")
+            return
+    except FileNotFoundError:
+        pass
     user = os.environ.get("CX_PHONE", "")
     pwd = os.environ.get("CX_PASSWORD", "")
     only = os.environ.get("CX_COURSE", "")  # 指定课程名（试水用）
@@ -651,9 +671,8 @@ def main() -> None:
     with open("/tmp/cx-summary.json", "w", encoding="utf-8") as f:
         f.write(summary)
     # 课程状态快照（README 看板数据源，update_readme.py 渲染，workflow 自动提交）
-    cst = timezone(timedelta(hours=8))
     snap = {
-        "updated_at": datetime.now(cst).strftime("%Y-%m-%d %H:%M"),
+        "updated_at": datetime.now(CST).strftime("%Y-%m-%d %H:%M"),
         "videos": sum(r["videos"] for r in results),
         "quizzes": sum(r["quizzes"] for r in results),
         "finished": sum(1 for r in results

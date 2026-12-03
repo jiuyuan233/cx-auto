@@ -2,17 +2,12 @@ name: cx-watch
 
 on:
   workflow_dispatch:
-    inputs:
-      chain_round:
-        description: "接力轮次（relay.py 自动递增）"
-        default: "1"
   schedule:
-    # 北京时间（UTC 需减 8）。错峰分钟 37 避开整点高峰（官方文档：整点
-    # 附近 schedule 会被延迟/丢弃）。08:37 当日启动轮，后续由 cx-relay
-    # 接力链接管；13:37/18:37 仅作接力链断裂时的保险点火，深夜不刷
-    - cron: "37 0 * * *"
-    - cron: "37 5 * * *"
-    - cron: "37 10 * * *"
+    # 模式照搬 personal-assistant assistant.yml：每小时 :37 错峰一班
+    # （避开整点高峰——官方文档：整点附近 schedule 会被延迟/丢弃），全天候。
+    # 夜间班次由 cx_watcher.py 的 tick 门禁跳过（21:30-08:15 不刷），
+    # 重复班次由去重门禁空转消化（55 分钟窗口），排队不堆积。
+    - cron: "37 * * * *"
 
 permissions:
   contents: write
@@ -47,11 +42,10 @@ jobs:
           sleep 15
           curl -s -m 5 http://127.0.0.1:18900/v1/models || echo "AI 网关未就绪（答题将降级，视频挂机不受影响）"
 
-      - name: 挂机刷课（接力轮先休息 20-35 分钟）
+      - name: 挂机刷课（tick）
         env:
           CX_PHONE: ${{ secrets.CX_PHONE }}
           CX_PASSWORD: ${{ secrets.CX_PASSWORD }}
-          CHAIN_ROUND: ${{ github.event.inputs.chain_round || '1' }}
         run: python scripts/cx_watcher.py
 
       - name: 更新 README 课程状态看板

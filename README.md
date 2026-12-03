@@ -42,12 +42,13 @@
 
 ## 运行
 
-- **接力模式**：cron 只当「当天启动器」（北京时间 08:30，延迟也在所难免），
-  之后每轮刷 40 分钟 → 休息 20-35 分钟 → 接力器立即 dispatch 下一轮，
-  无缝衔接无视 cron 调度延迟；**北京时间 21:30 硬性停刷，深夜不跑**
-  （13:30/18:30 的 cron 仅作接力链断裂时的保险点火）
+- **tick 模式（照搬 personal-assistant）**：每小时北京 :37 错峰一班
+  （避开整点高峰），全天候；接力器（cx-relay.yml）睡 25 分钟后触发下一班
+  tick + 下一棒接力，双路并存、链断自动重建
+- **两道门禁**（cx_watcher.py 开头）：夜间班次（北京 21:30-08:15）直接跳过
+  ——深夜不刷；距上一班 <55 分钟的重复班次空转退出——排队不堆积
 - Actions 页面 Run workflow 可手动触发
-- 单轮预算 40 分钟（RUN_BUDGET_MIN），刷不完的未完成任务点下一轮自动续刷
+- 单班预算 40 分钟（RUN_BUDGET_MIN），刷不完的未完成任务点下一班自动续刷
 - **通知口径**：每完成一整门课才发一条飞书卡片（带总进度 + 日志按钮）；
   没完成不发、已完成的课空跑不重复发；程序异常才报 ⚠️
 
@@ -55,10 +56,10 @@
 
 ```
 scripts/cx_watcher.py     # 主模块：登录→课程→章节树→视频挂机+测验作答→快照
-scripts/relay.py          # 接力器：轮间 dispatch 下一轮（21:30 停 / 15 轮上限）
 scripts/update_readme.py  # 渲染 data/status.json → README 课程状态表
 scripts/notify_feishu.js  # 飞书卡片推送（cx 卡头 + 日志按钮）
-.github/workflows/cx-watch.yml
+.github/workflows/cx-watch.yml  # tick 班次（每小时 :37）
+.github/workflows/cx-relay.yml  # 接力器（睡 25 分钟→下一班+下一棒）
 ```
 
 ## 本地运行
