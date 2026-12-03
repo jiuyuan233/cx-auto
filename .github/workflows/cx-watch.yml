@@ -2,14 +2,21 @@ name: cx-watch
 
 on:
   workflow_dispatch:
+    inputs:
+      chain_round:
+        description: "接力轮次（relay.py 自动递增）"
+        default: "1"
   schedule:
-    # 北京时间 08:30 / 13:30 / 18:30（UTC 需减 8）——模拟人类作息，深夜不刷
+    # 北京时间 08:30 / 13:30 / 18:30（UTC 需减 8）——08:30 为当日启动轮，
+    # 后续轮由 relay.py 接力（cron 高峰延迟可达 1h+）；13:30/18:30 仅作
+    # 接力链断裂时的保险点火，深夜不刷
     - cron: "30 0 * * *"
     - cron: "30 5 * * *"
     - cron: "30 10 * * *"
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: cx-watch
@@ -18,7 +25,7 @@ concurrency:
 jobs:
   watch:
     runs-on: ubuntu-latest
-    timeout-minutes: 200
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
 
@@ -40,11 +47,11 @@ jobs:
           sleep 15
           curl -s -m 5 http://127.0.0.1:18900/v1/models || echo "AI 网关未就绪（答题将降级，视频挂机不受影响）"
 
-      - name: 挂机刷课
+      - name: 挂机刷课（接力轮先休息 20-35 分钟）
         env:
           CX_PHONE: ${{ secrets.CX_PHONE }}
           CX_PASSWORD: ${{ secrets.CX_PASSWORD }}
-          RUN_BUDGET_MIN: "170"
+          CHAIN_ROUND: ${{ github.event.inputs.chain_round || '1' }}
         run: python scripts/cx_watcher.py
 
       - name: 更新 README 课程状态看板
@@ -57,6 +64,13 @@ jobs:
           git diff --cached --quiet || \
             git commit -m "chore(status): 课程状态快照 $(TZ=Asia/Shanghai date +'%F %H:%M')"
           git push
+
+      - name: 接力器（21:30 前自动触发下一轮）
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHAIN_ROUND: ${{ github.event.inputs.chain_round || '1' }}
+        run: python scripts/relay.py
 
       - name: 飞书通知
         if: always()
