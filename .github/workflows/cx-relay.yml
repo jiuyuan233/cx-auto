@@ -25,13 +25,13 @@ concurrency:
 jobs:
   relay:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 70
     steps:
-      - name: 睡 25 分钟（接力间隔；分段 sleep 打日志防假死）
+      - name: 睡 55 分钟（接力间隔=去重窗口；分段 sleep 打日志防假死）
         run: |
-          for i in $(seq 1 50); do
+          for i in $(seq 1 110); do
             sleep 30
-            echo "relay ${i}/50"
+            echo "relay ${i}/110"
           done
 
       - name: 触发下一班 tick + 下一棒接力
