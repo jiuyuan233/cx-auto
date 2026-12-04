@@ -21,7 +21,10 @@ README = "README.md"
 def render(data: dict) -> str:
     lines = [
         f"**⏱ 最近刷新**：{data['updated_at']}（北京时间）　"
-        f"**本轮**：视频 +{data['videos']}、测验 +{data['quizzes']}、刷完 {data['finished']} 门",
+        # finished 用 .get 容错：Run#20 教训——账本快照结构与渲染脚本
+        # 的字段依赖必须同步，这里不能再假设字段必存在
+        f"**本轮**：视频 +{data['videos']}、测验 +{data['quizzes']}、"
+        f"刷完 {data.get('finished', 0)} 门",
         "",
         "| 课程 | 任务点 | 状态 | 本轮增量 |",
         "|---|---|---|---|",

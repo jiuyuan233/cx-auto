@@ -572,9 +572,14 @@ def run_course(page: Page, session: requests.Session, c: dict,
             page.wait_for_timeout(7000)
             video_frames, quiz_frame = scan_task_frames(page)
             if not video_frames and quiz_frame is None:
-                # iframe 懒加载二次确认（首跑实证：7s 不够，误判死账）
-                page.wait_for_timeout(8000)
-                video_frames, quiz_frame = scan_task_frames(page)
+                # iframe 懒加载循环等待（Run#20 实证：二次 8s 仍不够，
+                # 心理课 5 视频节点 >15s 才出 → 5 视频全被误判死账；
+                # 最多再等 30s，每 6s 扫一次）
+                for _ in range(5):
+                    page.wait_for_timeout(6000)
+                    video_frames, quiz_frame = scan_task_frames(page)
+                    if video_frames or quiz_frame is not None:
+                        break
             if video_frames:
                 # 逐个刷完节点内全部视频任务点（diag_multi_video 实证）
                 for vf in video_frames:
@@ -735,6 +740,10 @@ def main() -> None:
         "updated_at": now.strftime("%Y-%m-%d %H:%M"),
         "videos": sum(r["videos"] for r in results),
         "quizzes": sum(r["quizzes"] for r in results),
+        # update_readme.py 依赖此字段（Run#20 KeyError 教训：重构快照结构
+        # 时必须同步检查渲染脚本的字段依赖）
+        "finished": sum(1 for r in results
+                        if r["left"] == 0 and (r["videos"] or r["quizzes"])),
         "courses": snap_courses,
     }
     os.makedirs("data", exist_ok=True)
