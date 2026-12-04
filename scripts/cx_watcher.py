@@ -710,6 +710,12 @@ def main() -> None:
                 break
             k = c["cid"] + c["clazz"]
             rt["last_try"][k] = iso
+            # 刷前状态快照（账本旧值）：用于判定「新增完成」——只有从
+            # 未完成跨越到完成的课才推（用户 2026-12-03 口径：推新增，
+            # 历史已完成的课首班不推）
+            prev = rt["progress"].get(k) or {}
+            prev_done = prev.get("done")
+            prev_left = prev.get("left")
             stat = run_course(page, session, c, deadline)
             stat["key"] = k
             results.append(stat)
@@ -721,6 +727,21 @@ def main() -> None:
                 rt["errors"].pop(k, None)
             rt["progress"][k] = {"name": c["name"], "left": stat["left"],
                                  "done": stat["done_pt"], "total": stat["total_pt"]}
+            # 新增完成判定：本次刷到 done==total（非 0）且从未推送过。
+            # 首见即完成（账本无历史）须有本班刷动量——空跑发现历史完成
+            # 的课不算新增（首班 3 条补账教训，用户 2026-12-03 纠正口径）；
+            # 跨班补发：上次已知 done < 本次 done 且已到 total（上一班
+            # 刷完最后一批但预算耗尽未通知的场景）
+            newly = False
+            if (stat["left"] == 0 and stat["total_pt"]
+                    and stat["done_pt"] == stat["total_pt"]
+                    and k not in rt["pushed"]):
+                if prev_done is None:
+                    newly = stat["videos"] > 0 or stat["quizzes"] > 0
+                else:
+                    newly = prev_done < stat["done_pt"] or (prev_left or 1) > 0
+            if newly:
+                stat["newly_finished"] = True
         b.close()
     # 看板快照（全量：本轮结果 + 账本 progress 合并；未到期的课按账本显示）
     results_by_key = {r["key"]: r for r in results}
@@ -749,25 +770,25 @@ def main() -> None:
     os.makedirs("data", exist_ok=True)
     with open("data/status.json", "w", encoding="utf-8") as f:
         json.dump(snap, f, ensure_ascii=False, indent=1)
-    # 通知（记账式，pa due_pushes 同思路）：课程已知完成（left==0 且
-    # total>0）且 pushed 无记录 → 发 + 记账。当班发送失败时文件仍在、
-    # 下一班补发扫描会再命中——消灭「永久错过」；记账后永不重复。
+    # 通知（用户 2026-12-03 口径：推「新增完成」的科目——本班刷完的
+    # 或跨班刷完但未通知过的；历史已完成的课首班不推，永不重复）
     today = now.date().isoformat()
     msgs: list[str] = []
     for r in snap_courses:
-        k = r.get("key", "")
-        if k and r["left"] == 0 and r.get("total_pt") and k not in rt["pushed"]:
-            prog = (f"，总进度 {r['done_pt']}/{r['total_pt']}"
-                    if r.get("total_pt") is not None else "")
-            inc = []
-            if r["videos"]:
-                inc.append(f"本轮视频 {r['videos']} 个")
-            if r["quizzes"]:
-                inc.append(f"测验 {r['quizzes']} 个")
-            detail = "、".join(inc)
-            msgs.append(f"🎉《{r['course']}》全部任务点已刷完"
-                        + (f"（{detail}{prog}）" if detail else f"（{prog}）"))
-            rt["pushed"][k] = today
+        if not r.get("newly_finished") or r.get("key", "") in rt["pushed"]:
+            continue
+        k = r["key"]
+        prog = (f"，总进度 {r['done_pt']}/{r['total_pt']}"
+                if r.get("total_pt") is not None else "")
+        inc = []
+        if r["videos"]:
+            inc.append(f"本轮视频 {r['videos']} 个")
+        if r["quizzes"]:
+            inc.append(f"测验 {r['quizzes']} 个")
+        detail = "、".join(inc)
+        msgs.append(f"🎉《{r['course']}》全部任务点已刷完"
+                    + (f"（{detail}{prog}）" if detail else f"（{prog}）"))
+        rt["pushed"][k] = today
     if rt["errors"]:
         msgs.append("⚠️ 刷课异常: "
                     + "; ".join(f"{p.get('name', k)}: {v}"
