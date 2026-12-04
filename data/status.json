@@ -1,5 +1,5 @@
 {
- "updated_at": "2026-12-04 14:32",
+ "updated_at": "2026-12-04 16:22",
  "videos": 3,
  "quizzes": 0,
  "finished": 0,
@@ -128,10 +128,10 @@
    "course": "高等数学A",
    "videos": 0,
    "quizzes": 0,
-   "left": 0,
-   "done_pt": null,
-   "total_pt": null,
-   "err": "Page.goto: Timeout 60000ms exceeded.\nCall log:\n  - navigating to \"https://mooc2-ans.huuc.edu.cn/mooc2-ans/mycourse/stu?c",
+   "left": 81,
+   "done_pt": 0,
+   "total_pt": 214,
+   "err": "",
    "key": "219232606153566712"
   },
   {
