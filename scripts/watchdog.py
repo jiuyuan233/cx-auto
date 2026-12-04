@@ -27,7 +27,8 @@ def main() -> None:
            f"/actions/workflows/cx-relay.yml/runs?per_page=1")
     r = subprocess.run(["curl", "-s", "-m", "30", "-H",
                         f"Authorization: Bearer {TOKEN}", url],
-                       capture_output=True, text=True, timeout=40)
+                       capture_output=True, text=True, timeout=40,
+                       encoding="utf-8")
     runs = json.loads(r.stdout).get("workflow_runs", [])
     if not runs:
         print("无任何接力器运行记录 → 拉起新链")
@@ -58,7 +59,7 @@ def relay() -> None:
          f"https://api.github.com/repos/{REPO}"
          f"/actions/workflows/cx-relay.yml/dispatches",
          "-d", json.dumps({"ref": "main"})],
-        capture_output=True, text=True, timeout=40)
+        capture_output=True, text=True, timeout=40, encoding="utf-8")
     code = r.stdout.strip()
     print(f"拉起接力链：{'成功' if code == '204' else '失败 ' + code}")
 
