@@ -1,7 +1,7 @@
 {
- "updated_at": "2026-12-03 20:53",
- "videos": 9,
- "quizzes": 1,
+ "updated_at": "2026-12-04 14:32",
+ "videos": 3,
+ "quizzes": 0,
  "finished": 0,
  "courses": [
   {
@@ -11,7 +11,8 @@
    "left": 0,
    "done_pt": null,
    "total_pt": null,
-   "err": ""
+   "err": "",
+   "key": "269154829159619174"
   },
   {
    "course": "国家安全教育",
@@ -20,7 +21,8 @@
    "left": 0,
    "done_pt": null,
    "total_pt": null,
-   "err": ""
+   "err": "",
+   "key": "246136739158948930"
   },
   {
    "course": "2026级-校规校纪",
@@ -29,7 +31,8 @@
    "left": 0,
    "done_pt": null,
    "total_pt": null,
-   "err": ""
+   "err": "",
+   "key": "268371439158553251"
   },
   {
    "course": "计算思维与人工智能16044261,16044262,16044263,16044264(111)",
@@ -38,7 +41,8 @@
    "left": 0,
    "done_pt": null,
    "total_pt": null,
-   "err": ""
+   "err": "",
+   "key": "268023551157077943"
   },
   {
    "course": "建筑环境与能源应用工程概论",
@@ -47,7 +51,8 @@
    "left": 0,
    "done_pt": 17,
    "total_pt": 17,
-   "err": ""
+   "err": "",
+   "key": "228141406157088208"
   },
   {
    "course": "2026-2027第一学期星期一下午七八体育课",
@@ -56,7 +61,8 @@
    "left": 0,
    "done_pt": null,
    "total_pt": null,
-   "err": ""
+   "err": "",
+   "key": "268016715157062544"
   },
   {
    "course": "军事理论（同济大学版）",
@@ -65,16 +71,18 @@
    "left": 0,
    "done_pt": 262,
    "total_pt": 262,
-   "err": ""
+   "err": "",
+   "key": "268008349157042838"
   },
   {
    "course": "建筑环境与能源应用工程虚拟教研室",
-   "videos": 0,
+   "videos": 1,
    "quizzes": 0,
-   "left": 74,
-   "done_pt": 2,
+   "left": 72,
+   "done_pt": 4,
    "total_pt": 123,
-   "err": ""
+   "err": "",
+   "key": "219869929157027784"
   },
   {
    "course": "思想道德与法治（校级网络课程）",
@@ -83,16 +91,18 @@
    "left": 0,
    "done_pt": 46,
    "total_pt": 46,
-   "err": ""
+   "err": "",
+   "key": "214014802153270975"
   },
   {
    "course": "大学生心理健康教育（智慧课程）",
-   "videos": 9,
-   "quizzes": 1,
-   "left": 246,
+   "videos": 2,
+   "quizzes": 0,
+   "left": 248,
    "done_pt": 34,
    "total_pt": 257,
-   "err": ""
+   "err": "",
+   "key": "260598171156188851"
   },
   {
    "course": "新世纪大学英语综合教程(一)",
@@ -101,7 +111,8 @@
    "left": 28,
    "done_pt": 0,
    "total_pt": 57,
-   "err": ""
+   "err": "",
+   "key": "201780805156400069"
   },
   {
    "course": "新世纪大学英语综合教程(一)",
@@ -110,25 +121,28 @@
    "left": 28,
    "done_pt": 0,
    "total_pt": 57,
-   "err": ""
+   "err": "",
+   "key": "201780805156290484"
   },
   {
    "course": "高等数学A",
    "videos": 0,
    "quizzes": 0,
-   "left": 81,
-   "done_pt": 0,
-   "total_pt": 214,
-   "err": ""
+   "left": 0,
+   "done_pt": null,
+   "total_pt": null,
+   "err": "Page.goto: Timeout 60000ms exceeded.\nCall log:\n  - navigating to \"https://mooc2-ans.huuc.edu.cn/mooc2-ans/mycourse/stu?c",
+   "key": "219232606153566712"
   },
   {
    "course": "军事理论课教学",
    "videos": 0,
    "quizzes": 0,
-   "left": null,
-   "done_pt": null,
-   "total_pt": null,
-   "err": "本轮预算未及"
+   "left": 0,
+   "done_pt": 0,
+   "total_pt": 0,
+   "err": "",
+   "key": "205372276154422672"
   }
  ]
 }
