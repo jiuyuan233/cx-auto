@@ -1,0 +1,34 @@
+name: 接力链看门狗
+
+# 用户 2026-12-03 定调：接力器 24h 一直运行（夜间只续链不派刷课班），
+# 每天凌晨检查接力链是否存活——活着不管，死了拉起。
+# 白天链断了另有每小时 :37 cron tick 班兜底自愈（tick 结尾重新递棒），
+# 看门狗只补凌晨这个 cron 兜底同样会在明早自动覆盖的盲区之外……准确说：
+# cron 每小时都有，理论上链断后 1 小时内自愈；看门狗是双保险，
+# 且能覆盖「tick 班因夜间门禁秒退、结尾仍会递棒」之外的一切意外。
+
+on:
+  schedule:
+    # 北京时间 04:37（UTC 需减 8），每天凌晨一班
+    - cron: "37 20 * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+concurrency:
+  group: cx-watchdog
+  cancel-in-progress: true
+
+jobs:
+  watchdog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 检查接力链存活，死了拉起
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: python scripts/watchdog.py

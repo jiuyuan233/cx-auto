@@ -1,15 +1,20 @@
 name: 接力器
 
 # 模式照搬 personal-assistant relay.yml（用户 2026-12-03 定调：就按 pa 来）：
-# 每班 cx-watch 刷课（tick ≈50 分钟）结束时 dispatch 本接力器 → 睡 45 分钟
-# （间隔须 ≥ 单班消耗，否则队列堆积；用户拍板的"睡10分钟"版实测堆积已回退）
-# → 触发下一班 tick + 下一棒接力。双路并存（接力链主路 / 每小时 :37 错峰
-# cron 兜底），链断自动重建。
+# 每班 cx-watch 刷课（tick ≈50 分钟）结束时 dispatch 本接力器 → 睡 20 分钟
+# （班距 85 分钟 ≥ 单班消耗 65 分钟，不堆积；睡 10 版实测堆积已回退）
+# → 白天派下一班 tick + 下一棒接力。
+#
+# 夜间（用户 2026-12-03 定调「接力器一直运行，但夜间不刷课」）：
+# 北京 21:30-08:15 只 dispatch 下一棒接力（链 24h 转动），不派 tick——
+# tick 自身有夜间门禁，但这里根本不触发它，夜间零刷课开销。
+# 凌晨看门狗 cx-watchdog.yml（04:37 一班）检查链存活、死了拉起；
+# 白天链断另有每小时 :37 cron tick 班兜底自愈。
 #
 # 防失控（pa 三道闸）：
 # 1. 独立并发组 cx-relay + cancel-in-progress: true —— 链条数恒 ≤1；
 # 2. tick 走 cx-watch 串行组（cancel-in-progress: false 排队）+ tick 内
-#    去重门禁（cx_watcher.py 读 data/status.json，55 分钟窗口空转退出）
+#    去重门禁（cx_watcher.py 读 data/runtime.json，15 分钟窗口空转退出）
 #    —— 重复触发无害，队列快速消化；
 # 3. tick 内夜间门禁（北京时间 21:30-08:15 直接跳过）——深夜不刷。
 # relay 本体是「sleeps most of the time」的轻量 job，public 仓库免费。
@@ -37,18 +42,32 @@ jobs:
             echo "relay ${i}/40"
           done
 
-      - name: 触发下一班 tick + 下一棒接力（夜间 21:30-08:15 自动终止链）
+      - name: 递棒（夜间只续链不派刷课班，白天派 tick + 下一棒）
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          # 夜间门禁：北京时间 21:30-08:15 不 dispatch，链自然终止，
-          # 明早 :37 cron 班重建（否则接力链 24h 空转烧 runner 时长）
+          # 接力链 24h 转动：夜间（北京 21:30-08:15）只 dispatch 下一棒接力
+          # 维持链存活，不派 tick（tick 自身有夜间门禁，这里根本不触发它）；
+          # 白天 dispatch tick + 下一棒。凌晨看门狗（cx-watchdog.yml）负责
+          # 链死亡后的拉起。
           H=$(date -u -d '+8 hours' +%H); M=$(date -u -d '+8 hours' +%M)
+          NIGHT=1
           if [ "$H" -ge 21 ] || [ "$H" -lt 8 ] || { [ "$H" -eq 8 ] && [ "$M" -lt 15 ]; }; then
-            echo "北京时间 $H:$M 夜间时段（21:30-08:15），接力链终止，明早 cron 重建"
+            NIGHT=1
+          else
+            NIGHT=0
+          fi
+          if [ "$NIGHT" -eq 1 ]; then
+            echo "北京时间 $H:$M 夜间时段：只续链，不派刷课班"
+            curl -s -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$REPO/actions/workflows/cx-relay.yml/dispatches" \
+              -d '{"ref":"main"}' -w "relay-dispatch HTTP %{http_code}\n"
             exit 0
           fi
+          echo "北京时间 $H:$M 白天时段：派 tick + 下一棒"
           curl -s -X POST \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \

@@ -43,8 +43,14 @@
 ## 运行
 
 - **tick 模式（照搬 personal-assistant）**：每小时北京 :37 错峰一班
-  （避开整点高峰），全天候；接力器（cx-relay.yml）睡 20 分钟后触发下一班
-  tick + 下一棒接力，双路并存、链断自动重建
+  （避开整点高峰），全天候；接力器（cx-relay.yml）睡 20 分钟后递棒，
+  双路并存、链断自动重建
+- **接力器 24h 转动、夜间不派活（用户 2026-12-03 定调）**：接力链白天
+  派 tick + 下一棒；夜间（北京 21:30-08:15）只续链不派刷课班（tick
+  自身也有夜间门禁）——链一刻不停，课一刻不刷
+- **凌晨看门狗（cx-watchdog.yml，每天 04:37 一班）**：检查接力链是否
+  存活（最近一棒 40 分钟没动静 = 链死）→ 死了自动拉起新链；
+  白天链断另有每小时 :37 cron tick 班兜底自愈
 - **账本驱动调度（data/runtime.json）**：每班 tick 落盘
   last_tick / last_try / last_ok / errors / pushed / progress，
   下一班的所有决策读账本，班次本身无状态：
@@ -64,10 +70,12 @@
 
 ```
 scripts/cx_watcher.py     # 主模块：登录→账本调度→视频挂机+测验作答→账本落盘
+scripts/watchdog.py       # 凌晨看门狗：检查接力链存活、死了拉起
 scripts/update_readme.py  # 渲染 data/status.json → README 课程状态表
 scripts/notify_feishu.js  # 飞书卡片推送（cx 卡头 + 日志按钮）
-.github/workflows/cx-watch.yml  # tick 班次（每小时 :37），决策全在账本层
-.github/workflows/cx-relay.yml  # 接力器（睡 20 分钟→下一班+下一棒）
+.github/workflows/cx-watch.yml    # tick 班次（每小时 :37），决策全在账本层
+.github/workflows/cx-relay.yml    # 接力器（睡 20 分钟→递棒，24h 转动）
+.github/workflows/cx-watchdog.yml # 凌晨看门狗（每天 04:37）
 ```
 
 ## 本地运行
