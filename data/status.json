@@ -1,7 +1,7 @@
 {
- "updated_at": "2026-12-04 16:22",
+ "updated_at": "2026-12-04 18:12",
  "videos": 3,
- "quizzes": 0,
+ "quizzes": 1,
  "finished": 0,
  "courses": [
   {
@@ -107,8 +107,8 @@
   {
    "course": "新世纪大学英语综合教程(一)",
    "videos": 0,
-   "quizzes": 0,
-   "left": 28,
+   "quizzes": 1,
+   "left": 27,
    "done_pt": 0,
    "total_pt": 57,
    "err": "",
