@@ -1,7 +1,7 @@
 {
- "updated_at": "2026-12-05 16:32",
- "videos": 2,
- "quizzes": 0,
+ "updated_at": "2026-12-05 19:10",
+ "videos": 12,
+ "quizzes": 6,
  "finished": 0,
  "courses": [
   {
@@ -76,12 +76,12 @@
   },
   {
    "course": "建筑环境与能源应用工程虚拟教研室",
-   "videos": 1,
+   "videos": 2,
    "quizzes": 0,
-   "left": 72,
-   "done_pt": 4,
+   "left": 40,
+   "done_pt": 6,
    "total_pt": 123,
-   "err": "",
+   "err": "Locator.click: Timeout 30000ms exceeded.\nCall log:\n  - waiting for locator(\".chapter_item[id=\\\"cur739261701\\\"]\").first\n ",
    "key": "219869929157027784"
   },
   {
@@ -96,9 +96,9 @@
   },
   {
    "course": "大学生心理健康教育（智慧课程）",
-   "videos": 1,
-   "quizzes": 0,
-   "left": 240,
+   "videos": 7,
+   "quizzes": 3,
+   "left": 237,
    "done_pt": 38,
    "total_pt": 257,
    "err": "",
@@ -106,10 +106,10 @@
   },
   {
    "course": "新世纪大学英语综合教程(一)",
-   "videos": 0,
-   "quizzes": 0,
-   "left": 28,
-   "done_pt": 0,
+   "videos": 3,
+   "quizzes": 3,
+   "left": 27,
+   "done_pt": 2,
    "total_pt": 57,
    "err": "",
    "key": "201780805156400069"
@@ -138,11 +138,10 @@
    "course": "军事理论课教学",
    "videos": 0,
    "quizzes": 0,
-   "left": 0,
-   "done_pt": 0,
-   "total_pt": 0,
-   "err": "",
-   "key": "205372276154422672"
+   "left": null,
+   "done_pt": null,
+   "total_pt": null,
+   "err": "本轮预算未及"
   }
  ]
 }
