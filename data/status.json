@@ -1,7 +1,7 @@
 {
- "updated_at": "2026-12-05 10:25",
- "videos": 2,
- "quizzes": 0,
+ "updated_at": "2026-12-05 12:11",
+ "videos": 4,
+ "quizzes": 2,
  "finished": 0,
  "courses": [
   {
@@ -96,8 +96,8 @@
   },
   {
    "course": "大学生心理健康教育（智慧课程）",
-   "videos": 1,
-   "quizzes": 0,
+   "videos": 3,
+   "quizzes": 2,
    "left": 241,
    "done_pt": 38,
    "total_pt": 257,
