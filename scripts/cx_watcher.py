@@ -669,7 +669,7 @@ def main() -> None:
     iso = now.isoformat(timespec="seconds")
     cur = (now.hour, now.minute)
     if cur >= NIGHT_START or cur < MORNING_START:
-        log(f"北京时间 {now:%H:%M} 夜间时段（21:30-08:15），本班次跳过")
+        log(f"北京时间 {now:%H:%M} 夜间时段（21:00-08:15），本班次跳过")
         rt["last_tick"] = iso
         save_runtime(rt)
         return
