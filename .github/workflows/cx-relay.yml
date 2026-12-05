@@ -1,13 +1,13 @@
 name: 接力器
 
-# 模式照搬 personal-assistant relay.yml（用户 2026-12-03 定调：就按 pa 来）：
-# 每班 cx-watch 刷课（tick ≈50 分钟）结束时 dispatch 本接力器 → 睡 20 分钟
-# （班距 85 分钟 ≥ 单班消耗 65 分钟，不堆积；睡 10 版实测堆积已回退）
-# → 白天派下一班 tick + 下一棒接力。
+# 长跑模式（用户 2026-12-05 拍板：单班 5.5 小时 + 21:00 强制停刷）：
+# 每班 cx-watch 刷课（tick ≈340 分钟：安装 8 + 刷 330 + 收尾 2）结束时
+# dispatch 本接力器 → 睡 30 分钟 → 白天派下一班 tick + 下一棒接力。
+# 班距 ≈370 分钟 ≥ 单班消耗 340，不堆积；一天 2 班覆盖白天窗口
+# （08:37 首班 → ~14:20；14:4x 第二班 → 20:2x，21:00 硬停兜底）。
 #
-# 夜间（用户 2026-12-03 定调「接力器一直运行，但夜间不刷课」）：
-# 北京 21:30-08:15 只 dispatch 下一棒接力（链 24h 转动），不派 tick——
-# tick 自身有夜间门禁，但这里根本不触发它，夜间零刷课开销。
+# 夜间（用户 2026-12-05 定调「21:00 强制停止全部刷课，只留夜间接力棒」）：
+# 北京 21:00-08:15 只 dispatch 下一棒接力（链 24h 转动），不派 tick。
 # 凌晨看门狗 cx-watchdog.yml（04:37 一班）检查链存活、死了拉起；
 # 白天链断另有每小时 :37 cron tick 班兜底自愈。
 #
@@ -16,7 +16,8 @@ name: 接力器
 # 2. tick 走 cx-watch 串行组（cancel-in-progress: false 排队）+ tick 内
 #    去重门禁（cx_watcher.py 读 data/runtime.json，15 分钟窗口空转退出）
 #    —— 重复触发无害，队列快速消化；
-# 3. tick 内夜间门禁（北京时间 21:30-08:15 直接跳过）——深夜不刷。
+# 3. tick 内夜间门禁（北京时间 21:00-08:15 直接跳过）+ 班内 21:00 硬停
+#    （deadline 取预算与当日 21:00 较早者）——深夜不刷。
 # relay 本体是「sleeps most of the time」的轻量 job，public 仓库免费。
 
 on:
@@ -32,14 +33,14 @@ concurrency:
 jobs:
   relay:
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 40
     steps:
-      - name: 睡 45 分钟（接力棒派 tick 频率必须 ≤ tick 消耗 50 分钟/班，
-          否则队列堆积 cancelled（睡20 版 12-05 实测教训）；分段 sleep 防假死）
+      - name: 睡 30 分钟（班距 ≈370 分钟 ≥ 单班消耗 340 分钟，不堆积；
+          分段 sleep 打日志防假死）
         run: |
-          for i in $(seq 1 90); do
+          for i in $(seq 1 60); do
             sleep 30
-            echo "relay ${i}/90"
+            echo "relay ${i}/60"
           done
 
       - name: 递棒（夜间只续链不派刷课班，白天派 tick + 下一棒）
@@ -47,7 +48,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          # 接力链 24h 转动：夜间（北京 21:30-08:15）只 dispatch 下一棒接力
+          # 接力链 24h 转动：夜间（北京 21:00-08:15）只 dispatch 下一棒接力
           # 维持链存活，不派 tick（tick 自身有夜间门禁，这里根本不触发它）；
           # 白天 dispatch tick + 下一棒。凌晨看门狗（cx-watchdog.yml）负责
           # 链死亡后的拉起。

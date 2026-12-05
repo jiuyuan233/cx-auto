@@ -5,7 +5,7 @@ on:
   schedule:
     # 模式照搬 personal-assistant assistant.yml：每小时 :37 错峰一班
     # （避开整点高峰——官方文档：整点附近 schedule 会被延迟/丢弃），全天候。
-    # 夜间班次由 cx_watcher.py 的 tick 门禁跳过（21:30-08:15 不刷），
+    # 夜间班次由 cx_watcher.py 的 tick 门禁跳过（21:00-08:15 不刷），
     # 重复班次由去重门禁空转消化（55 分钟窗口），排队不堆积。
     - cron: "37 * * * *"
 
@@ -20,9 +20,9 @@ concurrency:
 jobs:
   watch:
     runs-on: ubuntu-latest
-    # 卡死必杀（pa：timeout-minutes 25 同思路）：单班 ≈65 分钟（安装 8 +
-    # 刷 55 + 收尾 2），超时必被杀，不会无限堵住接力队列
-    timeout-minutes: 75
+    # 卡死必杀（pa：timeout-minutes 25 同思路）：单班 ≈340 分钟
+    # （安装 8 + 刷 330 + 收尾 2），超时必被杀，不会无限堵住接力队列
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
 
@@ -78,7 +78,7 @@ jobs:
             echo "常规成功静默轮，无待推内容"
           fi
 
-      - name: 触发接力器（接力链自动续到 21:30）
+      - name: 触发接力器（接力链 21:00 硬停后自动续夜间接力）
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}

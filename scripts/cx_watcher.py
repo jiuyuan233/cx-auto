@@ -36,11 +36,11 @@ AES_KEY = b"u2oh6Vu^HWe4_AES"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36")
 
-# 运行控制：tick 模式（personal-assistant 同款）——班距 85 分钟
-# （relay 睡 20 + tick 65：安装 8 + 刷 55 + 收尾 2），占比 65% 不堆积
-RUN_BUDGET_MIN = int(os.environ.get("RUN_BUDGET_MIN", "55"))
+# 运行控制：单班长跑 5.5 小时（用户 2026-12-05 拍板）——一天 2 班覆盖
+# 白天窗口，长视频（燃气 44min/高数 47min）单班吞掉不再跨班
+RUN_BUDGET_MIN = int(os.environ.get("RUN_BUDGET_MIN", "330"))
 CST = timezone(timedelta(hours=8))
-NIGHT_START = (21, 30)   # 北京时间 21:30 后不刷
+NIGHT_START = (21, 0)    # 北京时间 21:00 后不刷（用户 2026-12-05 提前）
 MORNING_START = (8, 15)  # 08:15 前不刷
 DEDUP_WINDOW_MIN = 15    # 距上次运行 <15 分钟的班次空转退出（pa pushed 记账思路）
 RUNTIME_PATH = "data/runtime.json"
@@ -687,7 +687,11 @@ def main() -> None:
     if not (user and pwd):
         print("缺少 CX_PHONE / CX_PASSWORD", file=sys.stderr)
         sys.exit(1)
-    deadline = time.time() + RUN_BUDGET_MIN * 60
+    # 班内硬停（用户 2026-12-05：21:00 强制停止全部刷课，只留夜间接力棒）：
+    # deadline 取「预算耗尽」与「当日 21:00」的较早者——班次启动晚于
+    # 预算窗口时也会在 21:00 整被截断，绝不越线
+    stop = now.replace(hour=21, minute=0, second=0, microsecond=0)
+    deadline = min(time.time() + RUN_BUDGET_MIN * 60, stop.timestamp())
     session = build_session(user, pwd)
     courses = list_courses(session)
     todo = due_courses(rt, courses, now)
