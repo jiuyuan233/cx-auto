@@ -1,7 +1,7 @@
 {
- "updated_at": "2026-12-05 08:33",
- "videos": 3,
- "quizzes": 1,
+ "updated_at": "2026-12-05 10:25",
+ "videos": 2,
+ "quizzes": 0,
  "finished": 0,
  "courses": [
   {
@@ -96,8 +96,8 @@
   },
   {
    "course": "大学生心理健康教育（智慧课程）",
-   "videos": 2,
-   "quizzes": 1,
+   "videos": 1,
+   "quizzes": 0,
    "left": 241,
    "done_pt": 38,
    "total_pt": 257,
@@ -128,19 +128,21 @@
    "course": "高等数学A",
    "videos": 0,
    "quizzes": 0,
-   "left": null,
-   "done_pt": null,
-   "total_pt": null,
-   "err": "本轮预算未及"
+   "left": 81,
+   "done_pt": 0,
+   "total_pt": 214,
+   "err": "",
+   "key": "219232606153566712"
   },
   {
    "course": "军事理论课教学",
    "videos": 0,
    "quizzes": 0,
-   "left": null,
-   "done_pt": null,
-   "total_pt": null,
-   "err": "本轮预算未及"
+   "left": 0,
+   "done_pt": 0,
+   "total_pt": 0,
+   "err": "",
+   "key": "205372276154422672"
   }
  ]
 }
