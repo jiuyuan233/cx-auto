@@ -1,7 +1,7 @@
 {
- "updated_at": "2026-12-06 08:29",
- "videos": 40,
- "quizzes": 22,
+ "updated_at": "2026-12-06 19:27",
+ "videos": 11,
+ "quizzes": 5,
  "finished": 1,
  "courses": [
   {
@@ -76,7 +76,7 @@
   },
   {
    "course": "建筑环境与能源应用工程虚拟教研室",
-   "videos": 7,
+   "videos": 2,
    "quizzes": 0,
    "left": 0,
    "done_pt": 8,
@@ -96,9 +96,9 @@
   },
   {
    "course": "大学生心理健康教育（智慧课程）",
-   "videos": 33,
-   "quizzes": 22,
-   "left": 228,
+   "videos": 7,
+   "quizzes": 3,
+   "left": 238,
    "done_pt": 37,
    "total_pt": 257,
    "err": "",
@@ -106,9 +106,9 @@
   },
   {
    "course": "新世纪大学英语综合教程(一)",
-   "videos": 0,
-   "quizzes": 0,
-   "left": 28,
+   "videos": 1,
+   "quizzes": 1,
+   "left": 27,
    "done_pt": 2,
    "total_pt": 57,
    "err": "",
@@ -116,10 +116,10 @@
   },
   {
    "course": "新世纪大学英语综合教程(一)",
-   "videos": 0,
-   "quizzes": 0,
-   "left": 28,
-   "done_pt": 0,
+   "videos": 1,
+   "quizzes": 1,
+   "left": 27,
+   "done_pt": 1,
    "total_pt": 57,
    "err": "",
    "key": "201780805156290484"
@@ -128,19 +128,21 @@
    "course": "高等数学A",
    "videos": 0,
    "quizzes": 0,
-   "left": null,
-   "done_pt": null,
-   "total_pt": null,
-   "err": "本轮预算未及"
+   "left": 81,
+   "done_pt": 0,
+   "total_pt": 214,
+   "err": "",
+   "key": "219232606153566712"
   },
   {
    "course": "军事理论课教学",
    "videos": 0,
    "quizzes": 0,
-   "left": null,
-   "done_pt": null,
-   "total_pt": null,
-   "err": "本轮预算未及"
+   "left": 0,
+   "done_pt": 0,
+   "total_pt": 0,
+   "err": "",
+   "key": "205372276154422672"
   }
  ]
 }
