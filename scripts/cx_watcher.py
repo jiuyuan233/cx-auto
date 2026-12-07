@@ -661,6 +661,28 @@ def due_courses(rt: dict, courses: list[dict], now: datetime) -> list[dict]:
     return [t[2] for t in items]
 
 
+def recent_watch_active() -> bool:
+    """dispatch 侧保护（外部定时器/多触发源时代的第一道门）：
+    最近一次 cx-watch run 仍在运行/排队 → 本班秒退，任何触发源
+    （cron-job.org/cron/手动）都无法重复派班造成堆积。
+    查询失败时放行（宁可偶尔重复，不可全停）。"""
+    token = os.environ.get("GH_TOKEN", "")
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    if not (token and repo):
+        return False
+    try:
+        r = requests.get(
+            f"https://api.github.com/repos/{repo}"
+            f"/actions/workflows/cx-watch.yml/runs?per_page=1",
+            headers={"Authorization": f"Bearer {token}"}, timeout=30)
+        last = (r.json().get("workflow_runs") or [{}])[0]
+        return last.get("status") in ("in_progress", "pending",
+                                      "queued", "waiting")
+    except Exception as e:
+        log(f"最近 run 查询失败（放行）: {str(e)[:60]}")
+        return False
+
+
 def main() -> None:
     # tick 门禁改账本驱动（pa 同思路）：所有决策读 data/runtime.json，
     # 夜间跳过 / 去重空转 / 到期课程调度 / 通知记账补发，班次本身无状态
@@ -681,6 +703,12 @@ def main() -> None:
         save_runtime(rt)
         return
     rt["last_tick"] = iso
+    # dispatch 侧保护：上一班仍在运行/排队 → 本班秒退（外部定时器
+    # （cron-job.org）/cron/手动多触发源时代的防重复防堆积核心门）
+    if recent_watch_active():
+        log("最近一班 cx-watch 仍在运行或排队，本班秒退")
+        save_runtime(rt)
+        return
     user = os.environ.get("CX_PHONE", "")
     pwd = os.environ.get("CX_PASSWORD", "")
     only = os.environ.get("CX_COURSE", "")  # 指定课程名（试水用）
@@ -793,10 +821,15 @@ def main() -> None:
         msgs.append(f"🎉《{r['course']}》全部任务点已刷完"
                     + (f"（{detail}{prog}）" if detail else f"（{prog}）"))
         rt["pushed"][k] = today
-    if rt["errors"]:
-        msgs.append("⚠️ 刷课异常: "
-                    + "; ".join(f"{p.get('name', k)}: {v}"
-                                for k, v in list(rt["errors"].items()))[:400])
+    # 异常通知按日去重（审计问题 3）：同一持续性错误同一日只推一条，
+    # err_pushed 记账；错误清零（成功）后再次失败会重新推
+    err_items = []
+    for k, v in rt["errors"].items():
+        if rt.setdefault("err_pushed", {}).get(k) != today:
+            err_items.append(f"{rt['progress'].get(k, {}).get('name', k)}: {v}")
+            rt["err_pushed"][k] = today
+    if err_items:
+        msgs.append("⚠️ 刷课异常: " + "; ".join(err_items)[:400])
     if msgs:
         with open(PUSH_FILE, "w", encoding="utf-8") as f:
             f.write("\n".join(msgs))

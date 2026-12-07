@@ -1,17 +1,20 @@
 name: cx-watch
 
+# 单 workflow 时代（2026-12-05「定时任务全部重写」）：接力链/看门狗下线，
+# 触发源 = cron-job.org 主路（08:37/14:37 两班）+ 本 cron 兜底（每小时 :37，
+# dispatch 侧保护会让堆积班次秒退）+ 手动。所有调度决策读 data/runtime.json
+# 账本（随班次入仓），workflow 本身无业务逻辑。
+
 on:
   workflow_dispatch:
   schedule:
-    # 模式照搬 personal-assistant assistant.yml：每小时 :37 错峰一班
-    # （避开整点高峰——官方文档：整点附近 schedule 会被延迟/丢弃），全天候。
-    # 夜间班次由 cx_watcher.py 的 tick 门禁跳过（21:00-08:15 不刷），
-    # 重复班次由去重门禁空转消化（55 分钟窗口），排队不堆积。
+    # 兜底班：每小时北京 :37（错峰避整点）。最近 tick 仍在跑时秒退，
+    # 空闲才真刷——cron-job.org 漏掉的班次由这里自动补上
     - cron: "37 * * * *"
 
 permissions:
   contents: write
-  actions: write
+  actions: read
 
 concurrency:
   group: cx-watch
@@ -20,8 +23,8 @@ concurrency:
 jobs:
   watch:
     runs-on: ubuntu-latest
-    # 卡死必杀（pa：timeout-minutes 25 同思路）：单班 ≈340 分钟
-    # （安装 8 + 刷 330 + 收尾 2），超时必被杀，不会无限堵住接力队列
+    # 卡死必杀：单班 ≈345 分钟（安装 8 + 刷 330 + 收尾 2 + 缓冲 5），
+    # 超时必被杀，不会堵住后续班次
     timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
@@ -48,21 +51,22 @@ jobs:
         env:
           CX_PHONE: ${{ secrets.CX_PHONE }}
           CX_PASSWORD: ${{ secrets.CX_PASSWORD }}
-          # 课程完成/异常通知由 cx_watcher notify() 在本步骤发出，
-          # FS_WEBHOOK 必须在此注入（2026-12-03 实证：漏配导致建环概论
-          # 刷完时通知静默失败，用户未收到）
+          # dispatch 侧保护（recent_watch_active）需要 GH_TOKEN 查最近 run；
+          # 课程完成/异常通知由账本层写 push-message.txt，本步骤发出
           FS_WEBHOOK: ${{ secrets.FS_WEBHOOK }}
+          GH_TOKEN: ${{ github.token }}
         run: python scripts/cx_watcher.py
 
-      - name: 更新 README 课程状态看板
+      - name: 更新 README 课程状态看板（含账本 runtime.json 入仓）
         if: always()
         run: |
           python scripts/update_readme.py
           git config user.name "cx-auto-bot"
           git config user.email "actions@github.com"
-          git add data/status.json README.md
+          git add data/status.json data/runtime.json README.md
           git diff --cached --quiet || \
-            git commit -m "chore(status): 课程状态快照 $(TZ=Asia/Shanghai date +'%F %H:%M')"
+            git commit -m "chore(status): 课程状态快照 + 账本落盘 $(TZ=Asia/Shanghai date +'%F %H:%M')"
+          git pull --rebase origin main || true
           git push
 
       - name: 飞书通知（push-message.txt 非空才发——决策在 cx_watcher 账本层）
@@ -77,15 +81,3 @@ jobs:
           else
             echo "常规成功静默轮，无待推内容"
           fi
-
-      - name: 触发接力器（接力链 21:00 硬停后自动续夜间接力）
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          curl -s -o /dev/null -w "relay-dispatch HTTP %{http_code}\n" -X POST \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/$REPO/actions/workflows/cx-relay.yml/dispatches" \
-            -d '{"ref":"main"}'
