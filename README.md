@@ -42,67 +42,56 @@
 
 ## 运行
 
-- **长跑 tick（用户 2026-12-05 拍板：单班 5.5 小时 + 21:00 强制停刷）**：
-  每小时北京 :07 一班（与 cron-job.org 主路 :37 错开 30 分钟）（避开整点高峰）+ 接力链派班，双路并存；
-  单班刷 330 分钟（长视频一班吞掉不再跨班），班内 21:00 硬停
-- **接力器 24h 转动、夜间不派活**：接力链白天派 tick + 下一棒；夜间
-  （北京 21:00-08:15）只续链不派刷课班——链一刻不停，课一刻不刷
-- **凌晨看门狗（cx-watchdog.yml，每天 04:37 一班）**：检查接力链是否
-  存活（最近一棒 40 分钟没动静 = 链死）→ 死了自动拉起新链；
-  白天链断另有每小时 :37 cron tick 班兜底自愈
+- **双线触发（错峰 10 分钟，任一线漏发/延迟由另一线接住）**：
+  主路 GitHub 自带 cron 每天 **北京 08:37 / 14:37**（零外部依赖，不会因 token
+  过期全停）；备路 cron-job.org 每天 **北京 08:47 / 14:47** POST
+  `workflow_dispatch`——错峰 10 分钟，主路正常时备路班秒退空转，
+  主路被 GitHub 高峰延迟时由备路接住
+- **运行前检查（唯一防重复门，scheduler.gate）**：班次启动先读账本
+  `data/runtime.json`，距上一班启动 **<345 分钟**（班长 330 + 缓冲 15）
+  直接空转秒退——双线互撞、cron 延迟、手动误触全部拦下；
+  网页 Run workflow 勾 **force** 可绕过间隔门立即补班（夜间硬门不受影响）
 - **账本驱动调度（data/runtime.json）**：每班 tick 落盘
   last_tick / last_try / last_ok / errors / pushed / progress，
   下一班的所有决策读账本，班次本身无状态：
   - 夜间门禁：北京 21:00-08:15 的班次直接跳过（深夜不刷）
-  - 去重门禁：距上一班 <15 分钟空转退出（排队不堆积）
   - 课程调度：单门课距上次尝试 <45 分钟跳过；到期的按「有错误优先、
     最久未试优先」排序，330 分钟预算内公平轮转，刷不完下一班继续
 - **通知记账**：课程已知完成（left==0）且账本无记录 → 推飞书卡片并记账；
   当班发送失败时下一班补发扫描会再命中（消灭「永久错过」）；记账后永不重复
-- Actions 页面 Run workflow 可手动触发
-- 单班长跑 330 分钟（RUN_BUDGET_MIN）；班距 ≈370 分钟 ≥ 单班消耗 340
-  分钟，不堆积；有效刷课 ≈11 小时/天（08:15-21:00 窗口，一天约 2 班）
-- **通知口径**：完全刷完一整门课才推飞书卡片；没完成不发、已记账不重复发；
+- 单班长跑 330 分钟（RUN_BUDGET_MIN），班内 21:00 硬停；班距 ≈360 分钟
+  > 345 分钟检查窗口，不堆积；有效刷课 ≈11 小时/天（08:15-21:00 窗口，约 2 班）
+- **通知规则**：完全刷完一整门课才推飞书卡片；没完成不发、已记账不重复发；
   程序异常才报 ⚠️
 
-## 外部定时器（可选强化，cron 兜底已能独立运转）
+## 触发路线（双线保底）
 
-每小时 :37 兜底班 + dispatch 侧保护（最近 tick 在跑就秒退）已等价实现
-「接力器 24h 转动」——**以下配置是可选强化，不做系统也能完整运转**：
+- **主路 · GitHub 自带 cron**（`.github/workflows/cx-watch.yml`，零维护）：
+  每天 UTC 00:37 / 06:37 = 北京 08:37 / 14:37。
+- **备路 · cron-job.org**（外部兜底，每班一个 job，时区 Asia/Shanghai，
+  每天 **08:47 / 14:47** POST）：
 
-- **cron-job.org 主路**（网页配置，每班一个 job，字段照抄）：
+  | 字段 | 值 |
+  |---|---|
+  | URL | `https://api.github.com/repos/jiuyuan233/cx-auto/actions/workflows/cx-watch.yml/dispatches` |
+  | 请求方法 | POST |
+  | Headers | `Authorization: Bearer <fine-grained PAT，仅本仓库 + Actions 读写>`、`Accept: application/vnd.github+json`、`Content-Type: application/json` |
+  | Body | `{"ref":"main"}` |
 
-| 字段 | 值 |
-|---|---|
-| URL | `https://api.github.com/repos/jiuyuan233/cx-auto/actions/workflows/cx-watch.yml/dispatches` |
-| 请求方法 | POST |
-| Schedule | 时区 Asia/Shanghai，`08:37` / `14:37` 各建一个 job |
-| Headers | `Authorization: token <你的GitHub token>`、`Accept: application/vnd.github+json`、`Content-Type: application/json` |
-| Body | `{"ref":"main"}` |
-
-- **Kwrt 路由器 crontab 备份**（与 cron-job.org 二选一或双保险）：
-
-```bash
-# 每天北京 08:37 / 14:37 各派一班（crontab -e 加入，两行）
-37 8 * * * curl -s -X POST -H "Authorization: token <你的GitHub token>" \
-  -H "Accept: application/vnd.github+json" -H "Content-Type: application/json" \
-  -d '{"ref":"main"}' https://api.github.com/repos/jiuyuan233/cx-auto/actions/workflows/cx-watch.yml/dispatches
-37 14 * * * curl -s -X POST -H "Authorization: token <你的GitHub token>" \
-  -H "Accept: application/vnd.github+json" -H "Content-Type: application/json" \
-  -d '{"ref":"main"}' https://api.github.com/repos/jiuyuan233/cx-auto/actions/workflows/cx-watch.yml/dispatches
-```
-
-> 注意：GitHub 侧有 dispatch 侧保护（最近 tick 在跑就秒退）——外部定时器
-> 多发、漏发、重发都无害。token 建议用 fine-grained（仅本仓库 + 仅
-> Actions:write），旧经典 PAT 泄露过多次请到 GitHub Settings 撤销。
+> 双线同开也安全：班次启动时账本运行前检查（345 分钟窗口）让后到的班
+> 秒退空转，多发、漏发、重发都无害；主路漏发由兜底 cron 接住，
+> 都漏了可网页 Run workflow 手动补班（可勾 force）。
+> PAT 一旦泄露（贴进对话/日志/截图）请立即到 GitHub Settings →
+> Developer settings → Personal access tokens 撤销重建。
 
 ## 结构
 
 ```
-scripts/cx_watcher.py     # 主模块：登录→账本调度→视频挂机+测验作答→账本落盘
+scripts/scheduler.py      # 定时任务体系：班次门禁/课程轮转/班内硬停/账本（调度唯一模块）
+scripts/cx_watcher.py     # 刷课引擎：登录 → 视频挂机 + 测验作答 → 状态落盘
 scripts/update_readme.py  # 渲染 data/status.json → README 课程状态表
 scripts/notify_feishu.js  # 飞书卡片推送（cx 卡头 + 日志按钮）
-.github/workflows/cx-watch.yml  # 唯一 workflow：tick 班次 + 兜底，决策全在账本层
+.github/workflows/cx-watch.yml  # 唯一 workflow：装依赖 → AI 网关 → 刷课 → 落账 → 通知
 ```
 
 ## 本地运行

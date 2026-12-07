@@ -1,20 +1,28 @@
 name: cx-watch
 
-# 单 workflow 时代（2026-12-05「定时任务全部重写」）：接力链/看门狗下线，
-# 触发源 = cron-job.org 主路（08:37/14:37 两班）+ 本 cron 兜底（每小时 :37，
-# dispatch 侧保护会让堆积班次秒退）+ 手动。所有调度决策读 data/runtime.json
-# 账本（随班次入仓），workflow 本身无业务逻辑。
+# 定时任务体系（2026-12-07 从零重写，调度实现见 scripts/scheduler.py）：
+#   触发双线错峰 10 分钟，任一线漏发/延迟由另一线接住：
+#     主路 本 cron（GitHub 自带，零外部依赖，不会因 token 过期全停）
+#          → 北京 08:37 / 14:37（UTC 00:37 / 06:37）
+#     备路 cron-job.org POST workflow_dispatch → 北京 08:47 / 14:47
+#   防重复唯一门 = scheduler.gate（班次启动读账本 data/runtime.json）：
+#     距上一班 <345 分钟空转秒退；夜间 21:00-08:15 硬门；
+#     force=true 手动补班绕过间隔门。
+#   workflow 本身不含业务逻辑：装依赖 → 起本地 AI 网关 → 刷课 → 落账入仓 → 通知
 
 on:
   workflow_dispatch:
+    inputs:
+      force:
+        description: "绕过间隔检查（手动立即补一班）"
+        type: boolean
+        default: false
   schedule:
-    # 兜底班：每小时北京 :37（错峰避整点）。最近 tick 仍在跑时秒退，
-    # 空闲才真刷——cron-job.org 漏掉的班次由这里自动补上
-    - cron: "7 * * * *"
+    - cron: "37 0 * * *"   # 北京 08:37 主路早班
+    - cron: "37 6 * * *"   # 北京 14:37 主路午班
 
 permissions:
   contents: write
-  actions: read
 
 concurrency:
   group: cx-watch
@@ -51,10 +59,9 @@ jobs:
         env:
           CX_PHONE: ${{ secrets.CX_PHONE }}
           CX_PASSWORD: ${{ secrets.CX_PASSWORD }}
-          # dispatch 侧保护（recent_watch_active）需要 GH_TOKEN 查最近 run；
-          # 课程完成/异常通知由账本层写 push-message.txt，本步骤发出
+          # 运行前检查在 cx_watcher 账本层（345 分钟窗口）；force 供手动补班绕过
+          FORCE: ${{ inputs.force }}
           FS_WEBHOOK: ${{ secrets.FS_WEBHOOK }}
-          GH_TOKEN: ${{ github.token }}
         run: python scripts/cx_watcher.py
 
       - name: 更新 README 课程状态看板（含账本 runtime.json 入仓）

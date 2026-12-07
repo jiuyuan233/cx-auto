@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """把 data/status.json 的课程状态快照渲染进 README 标记区块。
 
-状态判定（用户 2026-12-02 口径）：
-- total 为 None → 无章节内容（首跑实证 5 门课）
+状态判定规则：
+- total 为 None → 无章节内容
 - total == 0    → 无任务点
 - done == total → 已完成（✅）
 - 其余          → 进行中（🔄，带百分比）
@@ -21,8 +21,7 @@ README = "README.md"
 def render(data: dict) -> str:
     lines = [
         f"**⏱ 最近刷新**：{data['updated_at']}（北京时间）　"
-        # finished 用 .get 容错：Run#20 教训——账本快照结构与渲染脚本
-        # 的字段依赖必须同步，这里不能再假设字段必存在
+        # finished 用 .get 容错：快照结构变更时须同步检查本脚本的字段依赖
         f"**本轮**：视频 +{data['videos']}、测验 +{data['quizzes']}、"
         f"刷完 {data.get('finished', 0)} 门",
         "",

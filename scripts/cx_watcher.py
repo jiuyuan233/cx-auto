@@ -1,20 +1,21 @@
 # -*- coding: utf-8 -*-
-"""cx_watcher.py — 超星学习通 GitHub Actions 挂机刷课主模块。
+"""cx_watcher.py — 超星学习通挂机刷课引擎（协议实现）。
 
-机制结论（2026-12-02 本地实证，见 _explore 探索记录）：
-- 心跳由超星页面自身前端 JS 上报，本模块只负责让 <video> 保持 playing
-  （play + muted + 防暂停），时长自然入账——不自造心跳协议。
+机制：心跳由超星页面自身前端 JS 上报，本模块只负责打开章节学习页、
+让 <video> 保持 playing（play + muted + 防暂停 + 1x 倍速），时长自然
+入账——不自造心跳协议。
+
+页面结构（协议事实）：
 - 章节 DOM：.chapter_item[title=xxx]，完成状态看同块内 .catalog_state
   是否含 icon_yiwanc（已完）；未完成节点 onclick="toOld(cid,knowledgeid,...)"
-- 点节点 → knowledge/cards 卡片页 iframe → 深层 iframe：
-  video 在 ananas/modules/video 内 <video> 元素；
-  章节测验在 work iframe，题目 .TiMu（选择器依据 ocs.user.js:19468-19544）。
-- 每次点节点后 iframe 全部重建，必须重新枚举 frames（Frame detached 实测）。
+- 点节点 → knowledge/cards 卡片页 iframe → 深层 iframe：video 在
+  ananas/modules/video 内 <video> 元素；章节测验在 work iframe，题目根 .TiMu
+- 每次点节点后 iframe 全部重建，必须重新枚举 frames（Frame detached）
 
-答题选择器（ocs.user.js 实证）：
-- 题目根 .TiMu；题干 .Zy_TItle .clearfix / .firstUlList / .secondUlList
+答题选择器（依据 ocs.user.js）：
+- 题干 .Zy_TItle .clearfix / .firstUlList / .secondUlList
 - 选项 ul li .after / ul li label:not(.before)；题型 input[id^="answertype"]
-- 题型映射（ocs.user.js:19701）：0=单选 1=多选 3=判断 [2,4..10]=填空
+- 题型映射：0=单选 1=多选 3=判断，[2,4..10]=填空
 - 弹题 .ans-videoquiz-opt label
 """
 from __future__ import annotations
@@ -26,26 +27,20 @@ import re
 
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from urllib.parse import parse_qs
 
 import requests
 from playwright.sync_api import Frame, Page, sync_playwright
 
+from scheduler import (CST, force_enabled, gate, load_ledger, pick_courses,
+                       save_ledger, shift_deadline)
+
 AES_KEY = b"u2oh6Vu^HWe4_AES"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36")
 
-# 运行控制：单班长跑 5.5 小时（用户 2026-12-05 拍板）——一天 2 班覆盖
-# 白天窗口，长视频（燃气 44min/高数 47min）单班吞掉不再跨班
-RUN_BUDGET_MIN = int(os.environ.get("RUN_BUDGET_MIN", "330"))
-CST = timezone(timedelta(hours=8))
-NIGHT_START = (21, 0)    # 北京时间 21:00 后不刷（用户 2026-12-05 提前）
-MORNING_START = (8, 15)  # 08:15 前不刷
-DEDUP_WINDOW_MIN = 15    # 距上次运行 <15 分钟的班次空转退出（pa pushed 记账思路）
-RUNTIME_PATH = "data/runtime.json"
 PUSH_FILE = "/tmp/push-message.txt"
-COURSE_RETRY_MIN = 45    # 单门课两次尝试最小间隔（班周期 ~95 分钟，实际靠排序轮转）
 VIDEO_MAX_SEC = int(os.environ.get("VIDEO_MAX_SEC", "7200"))
 WATCH_INTERVAL = 30
 PER_VIDEO_POLL = 15
@@ -58,7 +53,7 @@ def log(msg: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 登录（照搬 pa_deploy/scripts/study_collector.py 已验证实现）
+# 登录
 # ---------------------------------------------------------------------------
 def aes_encrypt(plain: str) -> str:
     from Crypto.Cipher import AES
@@ -161,14 +156,13 @@ def goto_chapter_tree(page: Page) -> Frame:
         except Exception:
             continue
     if tree is None:
-        return None  # 无章节内容的课（首跑实证 5 门），正常路径不计 err
+        return None  # 无章节内容的课，正常路径不计 err
     page.wait_for_timeout(2000)
     return tree
 
 
 def parse_progress(tree: Frame) -> tuple[int, int] | None:
-    """章节树头部「已完成任务点: x/y」（实证 HTML：数字被 <span> 隔开，
-    先剥标签再匹配）。"""
+    """章节树头部「已完成任务点: x/y」；数字被 <span> 隔开，先剥标签再匹配。"""
     text = re.sub(r"<[^>]+>", "", tree.content())
     m = re.search(r"已完成任务点[:：]?\s*(\d+)\s*/\s*(\d+)", text)
     return (int(m.group(1)), int(m.group(2))) if m else None
@@ -192,8 +186,8 @@ def unfinished_nodes(tree: Frame) -> list[dict]:
 # ---------------------------------------------------------------------------
 def watch_video(page: Page, deadline_ts: float,
                 target_frame: Frame | None = None) -> bool | str:
-    """videojs API 触发播放（裸 video.play() 在 preload=none 时被吞，
-    videojs 实证有效），挂机到 ended。
+    """videojs API 触发播放（裸 video.play() 在 preload=none 时会被吞），
+    挂机到 ended。
     target_frame 由 scan_task_frames 指定（一个节点多个视频任务点时逐个刷）；
     未指定时自动搜索。返回 True=刷完 / False=真失败 / "budget"=预算将尽。"""
     video_frame = target_frame
@@ -311,7 +305,7 @@ def watch_video(page: Page, deadline_ts: float,
 # ---------------------------------------------------------------------------
 def ai_answer(question: str, options: list[str]) -> str | None:
     """返回答案文本（单/多选用逗号连接，判断题返回选项原文）；失败返回 None。
-    无选项（简答/填空）走简答 prompt（job 型节点的问卷/简答题实证）。"""
+    无选项（简答/填空）走简答 prompt（job 型节点的问卷/简答题）。"""
     base = os.environ.get("AI_BASE_URL", "http://127.0.0.1:18900/v1")
     model = os.environ.get("AI_MODEL", "gpt-4o-mini")
     if options:
@@ -502,11 +496,9 @@ def handle_pop_quiz(page: Page) -> None:
 def scan_task_frames(page: Page) -> tuple[list[Frame], Frame | None]:
     """枚举卡片页 iframe：全部 video frame / 测验 frame。
 
-    实证（2026-12-02 diag_multi_video）：一个节点可含多个视频任务点
-    （「建筑节能」卡片页有 2 个 video iframe）——只刷第一个会让节点
-    永不点亮、反复重刷同一视频（Run #2 重复 8 遍的根因）。
-    懒加载与测验判定依据 diag_quiz_done：work frame 已提交时无 .TiMu，
-    URL 特征放宽，由调用方二次区分。"""
+    一个节点可含多个视频任务点——只刷第一个会让节点永不点亮、
+    反复重刷同一视频。work frame 已提交时无 .TiMu，URL 特征放宽，
+    由调用方二次区分。"""
     video_frames: list[Frame] = []
     quiz_frame = None
     for f in page.frames:
@@ -524,7 +516,7 @@ def scan_task_frames(page: Page) -> tuple[list[Frame], Frame | None]:
 def run_course(page: Page, session: requests.Session, c: dict,
                deadline_ts: float) -> dict:
     """每轮重进章节页处理一个未完成节点，无论结果都重进刷新状态
-    （首跑实证：点节点后章节树 frame 会被 SPA 重建，复用旧引用必
+    （点节点后章节树 frame 会被 SPA 重建，复用旧引用必
     Frame detached → 整门课中止）。死账节点本轮跳过，防死循环；
     同一节点两轮无进度进展（stall）也跳过——疑似任务点不入账。"""
     stat = {"course": c["name"], "videos": 0, "quizzes": 0, "left": 0,
@@ -572,16 +564,14 @@ def run_course(page: Page, session: requests.Session, c: dict,
             page.wait_for_timeout(7000)
             video_frames, quiz_frame = scan_task_frames(page)
             if not video_frames and quiz_frame is None:
-                # iframe 懒加载循环等待（Run#20 实证：二次 8s 仍不够，
-                # 心理课 5 视频节点 >15s 才出 → 5 视频全被误判死账；
-                # 最多再等 30s，每 6s 扫一次）
+                # iframe 懒加载：最多再等 30s，每 6s 扫一次
                 for _ in range(5):
                     page.wait_for_timeout(6000)
                     video_frames, quiz_frame = scan_task_frames(page)
                     if video_frames or quiz_frame is not None:
                         break
             if video_frames:
-                # 逐个刷完节点内全部视频任务点（diag_multi_video 实证）
+                # 逐个刷完节点内全部视频任务点
                 for vf in video_frames:
                     r = watch_video(page, deadline_ts, target_frame=vf)
                     if r == "budget":
@@ -597,8 +587,7 @@ def run_course(page: Page, session: requests.Session, c: dict,
                             dead_kids.add(node["kid"])
                             break
                     handle_pop_quiz(page)
-            # 视频与测验不再是互斥分支：job 型任务点（diag_psych5 实证
-            # isPassed=false + OCS 19246 行 attachment.job 分类）要求
+            # 视频与测验不是互斥分支：job 型任务点（isPassed=false）要求
             # 看完视频还需交节点内测验，elif 结构会让测验永远不被处理
             if video_frames:
                 # 长时间挂机后 iframe 可能已重建，重新扫描拿最新测验引用
@@ -622,107 +611,33 @@ def run_course(page: Page, session: requests.Session, c: dict,
     return stat
 
 
-def load_runtime() -> dict:
-    try:
-        rt = json.load(open(RUNTIME_PATH, encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
-        rt = {}
-    for k in ("last_try", "last_ok", "errors", "pushed", "progress"):
-        rt.setdefault(k, {})
-    return rt
-
-
-def save_runtime(rt: dict) -> None:
-    os.makedirs("data", exist_ok=True)
-    with open(RUNTIME_PATH, "w", encoding="utf-8") as f:
-        json.dump(rt, f, ensure_ascii=False, indent=1)
-
-
-def parse_iso(s: str | None) -> datetime | None:
-    try:
-        return datetime.fromisoformat(s)
-    except (TypeError, ValueError):
-        return None
-
-
-def due_courses(rt: dict, courses: list[dict], now: datetime) -> list[dict]:
-    """tick 决策（pa due_collectors 同思路，纯函数可离线验证）：
-    单门课距上次尝试 < COURSE_RETRY_MIN 分钟 → 跳过（失败不烧风控）；
-    到期的按「有错误优先、最久未试优先」排序——预算内刷不完的公平轮转。"""
-    items = []
-    for c in courses:
-        k = c["cid"] + c["clazz"]
-        last = parse_iso(rt.get("last_try", {}).get(k))
-        gap = (now - last).total_seconds() / 60 if last else 10 ** 9
-        if gap < COURSE_RETRY_MIN:
-            continue
-        items.append((0 if k in rt.get("errors", {}) else 1, -gap, c))
-    items.sort(key=lambda t: (t[0], t[1]))
-    return [t[2] for t in items]
-
-
-def recent_watch_active() -> bool:
-    """dispatch 侧保护（外部定时器/多触发源时代的第一道门）：
-    最近一次 cx-watch run 仍在运行/排队 → 本班秒退，任何触发源
-    （cron-job.org/cron/手动）都无法重复派班造成堆积。
-    查询失败时放行（宁可偶尔重复，不可全停）。"""
-    token = os.environ.get("GH_TOKEN", "")
-    repo = os.environ.get("GITHUB_REPOSITORY", "")
-    if not (token and repo):
-        return False
-    try:
-        r = requests.get(
-            f"https://api.github.com/repos/{repo}"
-            f"/actions/workflows/cx-watch.yml/runs?per_page=1",
-            headers={"Authorization": f"Bearer {token}"}, timeout=30)
-        last = (r.json().get("workflow_runs") or [{}])[0]
-        return last.get("status") in ("in_progress", "pending",
-                                      "queued", "waiting")
-    except Exception as e:
-        log(f"最近 run 查询失败（放行）: {str(e)[:60]}")
-        return False
-
-
 def main() -> None:
-    # tick 门禁改账本驱动（pa 同思路）：所有决策读 data/runtime.json，
-    # 夜间跳过 / 去重空转 / 到期课程调度 / 通知记账补发，班次本身无状态
+    # 班次入口：门禁/轮转/班内硬停的调度决策全在 scheduler.py，
+    # 本函数只负责执行（选课 → 刷课 → 记账）
     now = datetime.now(CST)
-    rt = load_runtime()
+    rt = load_ledger()
     iso = now.isoformat(timespec="seconds")
-    cur = (now.hour, now.minute)
-    if cur >= NIGHT_START or cur < MORNING_START:
-        log(f"北京时间 {now:%H:%M} 夜间时段（21:00-08:15），本班次跳过")
-        rt["last_tick"] = iso
-        save_runtime(rt)
+    force = force_enabled()
+    reason = gate(now, rt, force)
+    if reason:
+        # 被门拒绝的班次不写账本：last_tick 恒指最近一次「真跑」的班。
+        # 否则排队醒来的秒退班会刷新时钟，连锁吞掉后续正常班
+        # （08:47 备路班排队 5.5h 醒来秒退 → 14:37 主路午班被 345 分钟门误拦）
+        log(reason)
         return
-    last_tick = parse_iso(rt.get("last_tick"))
-    if last_tick and (now - last_tick).total_seconds() / 60 < DEDUP_WINDOW_MIN:
-        log(f"距上一班仅 {(now - last_tick).total_seconds() / 60:.0f} 分钟"
-            f"（<{DEDUP_WINDOW_MIN}），本班次空转退出")
-        rt["last_tick"] = iso
-        save_runtime(rt)
-        return
+    if force:
+        log("force=true，跳过间隔检查，本班强制开刷")
     rt["last_tick"] = iso
-    # dispatch 侧保护：上一班仍在运行/排队 → 本班秒退（外部定时器
-    # （cron-job.org）/cron/手动多触发源时代的防重复防堆积核心门）
-    if recent_watch_active():
-        log("最近一班 cx-watch 仍在运行或排队，本班秒退")
-        save_runtime(rt)
-        return
     user = os.environ.get("CX_PHONE", "")
     pwd = os.environ.get("CX_PASSWORD", "")
     only = os.environ.get("CX_COURSE", "")  # 指定课程名（试水用）
     if not (user and pwd):
         print("缺少 CX_PHONE / CX_PASSWORD", file=sys.stderr)
         sys.exit(1)
-    # 班内硬停（用户 2026-12-05：21:00 强制停止全部刷课，只留夜间接力棒）：
-    # deadline 取「预算耗尽」与「当日 21:00」的较早者——班次启动晚于
-    # 预算窗口时也会在 21:00 整被截断，绝不越线
-    stop = now.replace(hour=21, minute=0, second=0, microsecond=0)
-    deadline = min(time.time() + RUN_BUDGET_MIN * 60, stop.timestamp())
+    deadline = shift_deadline(now)
     session = build_session(user, pwd)
     courses = list_courses(session)
-    todo = due_courses(rt, courses, now)
+    todo = pick_courses(rt, courses, now)
     if only:
         todo = [c for c in todo if only in c["name"]]
     log(f"到期课程 {len(todo)}/{len(courses)} 门："
@@ -742,9 +657,8 @@ def main() -> None:
                 break
             k = c["cid"] + c["clazz"]
             rt["last_try"][k] = iso
-            # 刷前状态快照（账本旧值）：用于判定「新增完成」——只有从
-            # 未完成跨越到完成的课才推（用户 2026-12-03 口径：推新增，
-            # 历史已完成的课首班不推）
+            # 刷前快照（账本旧值）：用于「新增完成」判定——只有从未完成
+            # 跨越到完成的课才推，历史已完成的课不推
             prev = rt["progress"].get(k) or {}
             prev_done = prev.get("done")
             prev_left = prev.get("left")
@@ -761,9 +675,8 @@ def main() -> None:
                                  "done": stat["done_pt"], "total": stat["total_pt"]}
             # 新增完成判定：本次刷到 done==total（非 0）且从未推送过。
             # 首见即完成（账本无历史）须有本班刷动量——空跑发现历史完成
-            # 的课不算新增（首班 3 条补账教训，用户 2026-12-03 纠正口径）；
-            # 跨班补发：上次已知 done < 本次 done 且已到 total（上一班
-            # 刷完最后一批但预算耗尽未通知的场景）
+            # 的课不算新增；跨班补发：上次已知 done < 本次 done 且已到
+            # total（上一班刷完但预算耗尽未通知的场景）
             newly = False
             if (stat["left"] == 0 and stat["total_pt"]
                     and stat["done_pt"] == stat["total_pt"]
@@ -793,8 +706,7 @@ def main() -> None:
         "updated_at": now.strftime("%Y-%m-%d %H:%M"),
         "videos": sum(r["videos"] for r in results),
         "quizzes": sum(r["quizzes"] for r in results),
-        # update_readme.py 依赖此字段（Run#20 KeyError 教训：重构快照结构
-        # 时必须同步检查渲染脚本的字段依赖）
+        # finished 字段被 update_readme.py 渲染依赖，改快照结构须同步检查
         "finished": sum(1 for r in results
                         if r["left"] == 0 and (r["videos"] or r["quizzes"])),
         "courses": snap_courses,
@@ -802,8 +714,8 @@ def main() -> None:
     os.makedirs("data", exist_ok=True)
     with open("data/status.json", "w", encoding="utf-8") as f:
         json.dump(snap, f, ensure_ascii=False, indent=1)
-    # 通知（用户 2026-12-03 口径：推「新增完成」的科目——本班刷完的
-    # 或跨班刷完但未通知过的；历史已完成的课首班不推，永不重复）
+    # 通知：推「新增完成」的课——本班刷完的，或跨班刷完但未通知过的；
+    # 记账后永不重复
     today = now.date().isoformat()
     msgs: list[str] = []
     for r in snap_courses:
@@ -838,7 +750,7 @@ def main() -> None:
         log("常规成功静默轮，无待推内容")
     log(f"本轮: 视频 {snap['videos']} 测验 {snap['quizzes']}，"
         f"处理 {len(results)}/{len(courses)} 门")
-    save_runtime(rt)
+    save_ledger(rt)
 
 
 
