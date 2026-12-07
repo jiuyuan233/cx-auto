@@ -68,8 +68,8 @@
 
 - **主路 · GitHub 自带 cron**（`.github/workflows/cx-watch.yml`，零维护）：
   每天 UTC 00:37 / 06:37 = 北京 08:37 / 14:37。
-- **备路 · cron-job.org**（外部兜底，每班一个 job，时区 Asia/Shanghai，
-  每天 **08:47 / 14:47** POST）：
+- **备路 · cron-job.org**（外部兜底，单个 job，时区 Asia/Shanghai，
+  hours=8,14 / minutes=47，即每天 **08:47 / 14:47** 各 POST 一班）：
 
   | 字段 | 值 |
   |---|---|
