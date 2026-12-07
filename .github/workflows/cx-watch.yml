@@ -10,7 +10,7 @@ on:
   schedule:
     # 兜底班：每小时北京 :37（错峰避整点）。最近 tick 仍在跑时秒退，
     # 空闲才真刷——cron-job.org 漏掉的班次由这里自动补上
-    - cron: "37 * * * *"
+    - cron: "7 * * * *"
 
 permissions:
   contents: write
