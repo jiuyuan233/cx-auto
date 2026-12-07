@@ -65,16 +65,44 @@
 - **通知口径**：完全刷完一整门课才推飞书卡片；没完成不发、已记账不重复发；
   程序异常才报 ⚠️
 
+## 外部定时器（可选强化，cron 兜底已能独立运转）
+
+每小时 :37 兜底班 + dispatch 侧保护（最近 tick 在跑就秒退）已等价实现
+「接力器 24h 转动」——**以下配置是可选强化，不做系统也能完整运转**：
+
+- **cron-job.org 主路**（网页配置，每班一个 job，字段照抄）：
+
+| 字段 | 值 |
+|---|---|
+| URL | `https://api.github.com/repos/jiuyuan233/cx-auto/actions/workflows/cx-watch.yml/dispatches` |
+| 请求方法 | POST |
+| Schedule | 时区 Asia/Shanghai，`08:37` / `14:37` 各建一个 job |
+| Headers | `Authorization: token <你的GitHub token>`、`Accept: application/vnd.github+json`、`Content-Type: application/json` |
+| Body | `{"ref":"main"}` |
+
+- **Kwrt 路由器 crontab 备份**（与 cron-job.org 二选一或双保险）：
+
+```bash
+# 每天北京 08:37 / 14:37 各派一班（crontab -e 加入，两行）
+37 8 * * * curl -s -X POST -H "Authorization: token <你的GitHub token>" \
+  -H "Accept: application/vnd.github+json" -H "Content-Type: application/json" \
+  -d '{"ref":"main"}' https://api.github.com/repos/jiuyuan233/cx-auto/actions/workflows/cx-watch.yml/dispatches
+37 14 * * * curl -s -X POST -H "Authorization: token <你的GitHub token>" \
+  -H "Accept: application/vnd.github+json" -H "Content-Type: application/json" \
+  -d '{"ref":"main"}' https://api.github.com/repos/jiuyuan233/cx-auto/actions/workflows/cx-watch.yml/dispatches
+```
+
+> 注意：GitHub 侧有 dispatch 侧保护（最近 tick 在跑就秒退）——外部定时器
+> 多发、漏发、重发都无害。token 建议用 fine-grained（仅本仓库 + 仅
+> Actions:write），旧经典 PAT 泄露过多次请到 GitHub Settings 撤销。
+
 ## 结构
 
 ```
 scripts/cx_watcher.py     # 主模块：登录→账本调度→视频挂机+测验作答→账本落盘
-scripts/watchdog.py       # 凌晨看门狗：检查接力链存活、死了拉起
 scripts/update_readme.py  # 渲染 data/status.json → README 课程状态表
 scripts/notify_feishu.js  # 飞书卡片推送（cx 卡头 + 日志按钮）
-.github/workflows/cx-watch.yml    # tick 班次（每小时 :37），决策全在账本层
-.github/workflows/cx-relay.yml    # 接力器（睡 20 分钟→递棒，24h 转动）
-.github/workflows/cx-watchdog.yml # 凌晨看门狗（每天 04:37）
+.github/workflows/cx-watch.yml  # 唯一 workflow：tick 班次 + 兜底，决策全在账本层
 ```
 
 ## 本地运行
