@@ -1,8 +1,8 @@
 {
- "updated_at": "2026-12-09 08:47",
- "videos": 50,
- "quizzes": 36,
- "finished": 2,
+ "updated_at": "2026-12-09 14:48",
+ "videos": 58,
+ "quizzes": 40,
+ "finished": 1,
  "courses": [
   {
    "course": "大学生职业生涯与发展规划",
@@ -96,19 +96,19 @@
   },
   {
    "course": "大学生心理健康教育（智慧课程）",
-   "videos": 25,
-   "quizzes": 11,
-   "left": 237,
-   "done_pt": 37,
+   "videos": 56,
+   "quizzes": 40,
+   "left": 220,
+   "done_pt": 39,
    "total_pt": 257,
    "err": "",
    "key": "260598171156188851"
   },
   {
    "course": "新世纪大学英语综合教程(一)",
-   "videos": 2,
-   "quizzes": 3,
-   "left": 26,
+   "videos": 0,
+   "quizzes": 0,
+   "left": 27,
    "done_pt": 4,
    "total_pt": 57,
    "err": "",
@@ -116,9 +116,9 @@
   },
   {
    "course": "新世纪大学英语综合教程(一)",
-   "videos": 21,
-   "quizzes": 22,
-   "left": 0,
+   "videos": 0,
+   "quizzes": 0,
+   "left": 25,
    "done_pt": 13,
    "total_pt": 57,
    "err": "",
@@ -141,7 +141,8 @@
    "left": 0,
    "done_pt": 0,
    "total_pt": 0,
-   "err": ""
+   "err": "",
+   "key": "205372276154422672"
   }
  ]
 }
