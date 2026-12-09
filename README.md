@@ -100,5 +100,8 @@ scripts/notify_feishu.js  # 飞书卡片推送（cx 卡头 + 日志按钮）
 pip install -r requirements.txt
 playwright install chromium
 export CX_PHONE=xxx CX_PASSWORD=xxx CX_COURSE=军事理论   # CX_COURSE 可选，过滤课程
+# AI 网关（可选，测验答题用；不起则答题降级，视频挂机不受影响）：
+#   node <dsh-our-free-model>/packages/standalone/cli.mjs
+#   export AI_API_KEY=$(python3 -c "import json;print(json.load(open('$HOME/.our-free-model/settings.json'))['forwardKey'])")
 RUN_BUDGET_MIN=15 python scripts/cx_watcher.py
 ```

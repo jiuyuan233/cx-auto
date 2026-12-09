@@ -51,9 +51,19 @@ jobs:
           git clone --depth 1 https://github.com/Ebony-Vinyl/dsh-our-free-model.git /tmp/ai-gw
           cd /tmp/ai-gw
           npm install --no-audit --no-fund || true
-          (npm run start:standalone > /tmp/ai-gw.log 2>&1 &) || true
+          # 独立数据目录固定 key 文件位置；网关每次启动自动生成随机 forwardKey
+          (node packages/standalone/cli.mjs --data-dir /tmp/ai-gw-home > /tmp/ai-gw.log 2>&1 &) || true
           sleep 15
-          curl -s -m 5 http://127.0.0.1:18900/v1/models || echo "AI 网关未就绪（答题将降级，视频挂机不受影响）"
+          # 读出本次启动生成的 key，经 GITHUB_ENV 传给后续刷课步骤
+          KEY=$(python3 -c "import json;print(json.load(open('/tmp/ai-gw-home/settings.json')).get('forwardKey',''))" 2>/dev/null || true)
+          if [ -n "$KEY" ]; then
+            echo "AI_API_KEY=$KEY" >> "$GITHUB_ENV"
+            curl -s -m 5 -H "Authorization: Bearer $KEY" http://127.0.0.1:18900/v1/models > /dev/null && \
+              echo "AI 网关就绪，key 已注入" || \
+              echo "AI 网关未就绪（答题将降级，视频挂机不受影响）"
+          else
+            echo "AI 网关 key 生成失败（答题将降级，视频挂机不受影响）"
+          fi
 
       - name: 挂机刷课（tick）
         env:

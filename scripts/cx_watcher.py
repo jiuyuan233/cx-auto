@@ -308,6 +308,8 @@ def ai_answer(question: str, options: list[str]) -> str | None:
     无选项（简答/填空）走简答 prompt（job 型节点的问卷/简答题）。"""
     base = os.environ.get("AI_BASE_URL", "http://127.0.0.1:18900/v1")
     model = os.environ.get("AI_MODEL", "gpt-4o-mini")
+    # key 由 workflow 启动网关后从 settings.json 的 forwardKey 注入（AI_API_KEY）
+    key = os.environ.get("AI_API_KEY", "local")
     if options:
         opts = "\n".join(f"{chr(65 + i)}. {o}" for i, o in enumerate(options))
         prompt = (f"回答以下题目。只输出答案字母（多选用逗号分隔，如 A,C）；"
@@ -320,7 +322,7 @@ def ai_answer(question: str, options: list[str]) -> str | None:
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0,
-        }, headers={"Authorization": "Bearer local"})
+        }, headers={"Authorization": f"Bearer {key}"})
         data = r.json()
         return (data["choices"][0]["message"]["content"] or "").strip()
     except Exception as e:
