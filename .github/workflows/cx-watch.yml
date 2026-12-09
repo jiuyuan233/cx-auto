@@ -67,14 +67,36 @@ jobs:
       - name: 更新 README 课程状态看板（含账本 runtime.json 入仓）
         if: always()
         run: |
-          python scripts/update_readme.py
           git config user.name "cx-auto-bot"
           git config user.email "actions@github.com"
-          git add data/status.json data/runtime.json README.md
+          cp data/runtime.json data/status.json /tmp/
+          # 1) 先落账本：rebase 冲突用 -X theirs 消解——账本语义为「最新覆盖」，本班数据赢
+          git add data/runtime.json data/status.json
           git diff --cached --quiet || \
-            git commit -m "chore(status): 课程状态快照 + 账本落盘 $(TZ=Asia/Shanghai date +'%F %H:%M')"
-          git pull --rebase origin main || true
-          git push
+            git commit -m "chore(ledger): 账本落盘 $(TZ=Asia/Shanghai date +'%F %H:%M')"
+          git fetch origin main
+          git rebase origin/main -X theirs || {
+            echo "rebase 冲突：放弃本地提交，基于远程重落"
+            git rebase --abort || true
+            git reset --hard origin/main
+            cp /tmp/runtime.json /tmp/status.json data/
+          }
+          # 2) 看板渲染放在 rebase 之后：基于最新远程 README，只替换标记区块，
+          #    与仓库侧 README 修改天然无冲突
+          python scripts/update_readme.py
+          git add data/runtime.json data/status.json README.md
+          git diff --cached --quiet || \
+            git commit -m "chore(status): 课程状态快照 $(TZ=Asia/Shanghai date +'%F %H:%M')"
+          # 3) 推送；远程又领先时重拉重渲一次再推
+          git push || {
+            git fetch origin main
+            git rebase origin/main -X theirs || { git rebase --abort || true; }
+            python scripts/update_readme.py
+            git add data/runtime.json data/status.json README.md
+            git diff --cached --quiet || \
+              git commit -m "chore(status): 课程状态快照(重试) $(TZ=Asia/Shanghai date +'%F %H:%M')"
+            git push
+          }
 
       - name: 飞书通知（push-message.txt 非空才发——决策在 cx_watcher 账本层）
         if: always()
