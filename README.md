@@ -39,6 +39,7 @@
 | `CX_PHONE` | 学习通登录手机号 |
 | `CX_PASSWORD` | 学习通登录密码 |
 | `FS_WEBHOOK` | 飞书群自定义机器人 webhook（可选） |
+| `NVIDIA_NIM_API_KEY` | FCC 主路 AI 的 NVIDIA NIM key（可选；到 build.nvidia.com 免费申请。未配置时 FCC 整体跳过，答题由 dsh 兜底网关承担） |
 
 ## 运行
 
@@ -100,8 +101,10 @@ scripts/notify_feishu.js  # 飞书卡片推送（cx 卡头 + 日志按钮）
 pip install -r requirements.txt
 playwright install chromium
 export CX_PHONE=xxx CX_PASSWORD=xxx CX_COURSE=军事理论   # CX_COURSE 可选，过滤课程
-# AI 网关（可选，测验答题用；不起则答题降级，视频挂机不受影响）：
+# AI 答题（可选；不起任何网关则答题降级，视频挂机不受影响）。
+# 多站互补：AI_ENDPOINTS 顺序即优先级（base|key|model，多站用 ; 分隔），失败自动切下一站：
 #   node <dsh-our-free-model>/packages/standalone/cli.mjs
-#   export AI_API_KEY=$(python3 -c "import json;print(json.load(open('$HOME/.our-free-model/settings.json'))['forwardKey'])")
+#   DSH_KEY=$(python3 -c "import json;print(json.load(open('$HOME/.our-free-model/settings.json'))['forwardKey'])")
+#   export AI_ENDPOINTS="http://127.0.0.1:8082/v1||nvidia_nim/nvidia/nemotron-3-ultra-550b-a55b;http://127.0.0.1:18900/v1|$DSH_KEY|gpt-4o-mini"
 RUN_BUDGET_MIN=15 python scripts/cx_watcher.py
 ```

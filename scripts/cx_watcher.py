@@ -303,36 +303,59 @@ def watch_video(page: Page, deadline_ts: float,
 # ---------------------------------------------------------------------------
 # AI 客户端（OpenAI 兼容，dsh-our-free-model 本地网关）
 # ---------------------------------------------------------------------------
-def ai_answer(question: str, options: list[str]) -> str | None:
-    """返回答案文本（单/多选用逗号连接，判断题返回选项原文）；失败返回 None。
-    无选项（简答/填空）走简答 prompt（job 型节点的问卷/简答题）。"""
-    base = os.environ.get("AI_BASE_URL", "http://127.0.0.1:18900/v1")
-    model = os.environ.get("AI_MODEL", "gpt-4o-mini")
-    # key 由 workflow 启动网关后从 settings.json 的 forwardKey 注入（AI_API_KEY）
-    key = os.environ.get("AI_API_KEY", "local")
+def ai_endpoints() -> list[tuple[str, str, str]]:
+    """AI 端点列表（顺序即优先级）。AI_ENDPOINTS 格式：base|key|model，
+    多端点用 ; 分隔（FCC 主路在前、dsh 兜底在后）；未设置时回退旧单端点
+    变量 AI_BASE_URL / AI_API_KEY / AI_MODEL。"""
+    spec = os.environ.get("AI_ENDPOINTS", "")
+    eps: list[tuple[str, str, str]] = []
+    for chunk in filter(None, (c.strip() for c in spec.split(";"))):
+        parts = (chunk.split("|") + ["", "", ""])[:3]
+        eps.append((parts[0], parts[1], parts[2]))
+    if eps:
+        return eps
+    return [(os.environ.get("AI_BASE_URL", "http://127.0.0.1:18900/v1"),
+             os.environ.get("AI_API_KEY", "local"),
+             os.environ.get("AI_MODEL", "gpt-4o-mini"))]
+
+
+def ai_answer(question: str, options: list[str], kind: str = "choice") -> str | None:
+    """返回答案文本；多端点按序 failover，全部失败返回 None。
+    kind：choice=选择/判断（带选项）；blank=填空（答案精确、多空用 | 分隔）；
+    short=简答（2-3 句）。"""
     if options:
         opts = "\n".join(f"{chr(65 + i)}. {o}" for i, o in enumerate(options))
         prompt = (f"回答以下题目。只输出答案字母（多选用逗号分隔，如 A,C）；"
                   f"若是判断题输出选项原文。\n题目：{question}\n{opts}")
+    elif kind == "blank":
+        prompt = (f"以下是填空题。直接给出空缺处最准确的答案，只输出答案本身，"
+                  f"不要句号和解释；若题干有多个空，按顺序用竖线 | 分隔。\n题目：{question}")
     else:
         prompt = (f"用 2-3 句话简短回答以下简答题，内容通顺合理即可，"
                   f"不要输出字母选项。\n题目：{question}")
-    try:
-        r = requests.post(f"{base}/chat/completions", timeout=60, json={
-            "model": model,
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0,
-        }, headers={"Authorization": f"Bearer {key}"})
-        data = r.json()
-        return (data["choices"][0]["message"]["content"] or "").strip()
-    except Exception as e:
-        resp = ""
+    for idx, (base, key, model) in enumerate(ai_endpoints(), 1):
+        r = None
         try:
-            resp = (r.text or "").replace("\n", " ")[:150]
-        except Exception:
-            pass
-        log(f"  AI 调用失败: {str(e)[:80]} | HTTP{getattr(r, 'status_code', '?')} 响应: {resp}")
-        return None
+            headers = {"Authorization": f"Bearer {key}"} if key else {}
+            r = requests.post(f"{base}/chat/completions", timeout=60, json={
+                "model": model,
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": 0,
+            }, headers=headers)
+            data = r.json()
+            text = (data["choices"][0]["message"]["content"] or "").strip()
+            if text:
+                return text
+            log(f"  AI 端点{idx} 空响应")
+        except Exception as e:
+            resp = ""
+            try:
+                resp = (r.text or "").replace("\n", " ")[:120]
+            except Exception:
+                pass
+            log(f"  AI 端点{idx} 失败: {str(e)[:70]} | "
+                f"HTTP{getattr(r, 'status_code', '?')} 响应: {resp}")
+    return None
 
 
 def match_options(answer: str, options: list[str]) -> list[int]:
@@ -398,7 +421,8 @@ def solve_quiz(page: Page, frame: Frame) -> str:
                 opts.append(t)
         kind = _type_map.get(ttype, "completion" if ttype in (2, 4, 5, 6, 7, 8, 9, 10) else "?")
         log(f"  Q{i + 1}[{kind}] {title[:40]}")
-        ans = ai_answer(title, opts if kind != "completion" else [])
+        ans = ai_answer(title, opts if kind != "completion" else [],
+                        kind="blank" if kind == "completion" else "short")
         if not ans:
             skipped += 1
             continue
@@ -417,10 +441,16 @@ def solve_quiz(page: Page, frame: Frame) -> str:
                 filled += 1
             elif kind == "completion":
                 filled_now = False
-                # 通道1：textarea（OCS 19536-19538 同款）
-                ta = q.locator("textarea").first
-                if ta.count():
-                    ta.fill(ans[:800])
+                # 通道1：textarea（OCS 19536-19538 同款）；多空按 | 拆分依次填
+                tas = q.locator("textarea")
+                n_ta = tas.count()
+                if n_ta == 1:
+                    tas.first.fill(ans[:800])
+                    filled_now = True
+                elif n_ta > 1:
+                    parts = [p.strip() for p in ans.split("|") if p.strip()] or [ans]
+                    for t in range(n_ta):
+                        tas.nth(t).fill((parts[t] if t < len(parts) else parts[-1])[:300])
                     filled_now = True
                 # 通道2：富文本编辑器 iframe（UEditor，doHomeWorkNew 简答题，
                 # OCS 19539-19541 同款 contentDocument.body.innerHTML）

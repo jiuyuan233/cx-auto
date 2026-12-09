@@ -8,7 +8,14 @@ name: cx-watch
 #   防重复唯一门 = scheduler.gate（班次启动读账本 data/runtime.json）：
 #     距上一班 <345 分钟空转秒退；夜间 21:00-08:15 硬门；
 #     force=true 手动补班绕过间隔门。
-#   workflow 本身不含业务逻辑：装依赖 → 起本地 AI 网关 → 刷课 → 落账入仓 → 通知
+#   AI 答题双站互补（AI_ENDPOINTS 顺序即优先级，ai_answer 逐站 failover）：
+#     主路 free-claude-code（127.0.0.1:8082，路由 NVIDIA NIM 免费 Provider；
+#          key 在 Secret NVIDIA_NIM_API_KEY，未配置时本站自动跳过）
+#     兜底 dsh-our-free-model（127.0.0.1:18900，key 每次启动自动生成）
+#   workflow 本身不含业务逻辑：装依赖 → 起双网关 → 刷课 → 落账入仓 → 通知
+
+env:
+  NVIDIA_NIM_API_KEY: ${{ secrets.NVIDIA_NIM_API_KEY }}
 
 on:
   workflow_dispatch:
@@ -37,6 +44,35 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # FCC 锁 python==3.14.10：先装独立解释器，之后 setup 3.12 覆盖 PATH
+      # 供刷课使用；未配 NIM key 时以下两个 FCC 步骤整体跳过
+      - uses: actions/setup-python@v5
+        if: env.NVIDIA_NIM_API_KEY != ''
+        with:
+          python-version: "3.14.10"
+
+      - name: 装 FCC 主路 AI（free-claude-code → NVIDIA NIM 免费 Provider）
+        if: env.NVIDIA_NIM_API_KEY != ''
+        run: |
+          # 独立 venv，与刷课的 3.12 环境完全隔离
+          python -m venv /tmp/fcc-venv
+          /tmp/fcc-venv/bin/pip install -q free-claude-code || \
+            /tmp/fcc-venv/bin/pip install -q "free-claude-code @ git+https://github.com/Alishahryar1/free-claude-code.git"
+          # 凭据走 pydantic-settings 环境变量注入（fcc-server 子进程继承）
+          export NVIDIA_NIM_API_KEY
+          export MODEL=nvidia_nim/nvidia/nemotron-3-ultra-550b-a55b
+          mkdir -p ~/.fcc
+          printf 'NVIDIA_NIM_API_KEY=%s\nMODEL=%s\n' "$NVIDIA_NIM_API_KEY" "$MODEL" > ~/.fcc/.env
+          (/tmp/fcc-venv/bin/fcc-server > /tmp/fcc.log 2>&1 &)
+          sleep 15
+          if curl -s -m 8 http://127.0.0.1:8082/v1/models > /dev/null; then
+            echo "FCC 主路就绪"
+            echo "AI_ENDPOINTS=http://127.0.0.1:8082/v1||$MODEL" >> "$GITHUB_ENV"
+          else
+            echo "FCC 未就绪（答题由 dsh 兜底）"
+            tail -5 /tmp/fcc.log || true
+          fi
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -46,7 +82,7 @@ jobs:
           pip install -r requirements.txt
           playwright install chromium --with-deps
 
-      - name: 启动本地 AI 网关（dsh-our-free-model，答题用）
+      - name: 启动 dsh 兜底网关（dsh-our-free-model）
         run: |
           git clone --depth 1 https://github.com/Ebony-Vinyl/dsh-our-free-model.git /tmp/ai-gw
           cd /tmp/ai-gw
@@ -57,12 +93,18 @@ jobs:
           # 读出本次启动生成的 key，经 GITHUB_ENV 传给后续刷课步骤
           KEY=$(python3 -c "import json;print(json.load(open('/tmp/ai-gw-home/settings.json')).get('forwardKey',''))" 2>/dev/null || true)
           if [ -n "$KEY" ]; then
-            echo "AI_API_KEY=$KEY" >> "$GITHUB_ENV"
+            DSH_EP="http://127.0.0.1:18900/v1|$KEY|gpt-4o-mini"
+            # 端点表组装：FCC 主路在前（若已就绪），dsh 兜底在后
+            if [ -n "$AI_ENDPOINTS" ]; then
+              echo "AI_ENDPOINTS=$AI_ENDPOINTS;$DSH_EP" >> "$GITHUB_ENV"
+            else
+              echo "AI_ENDPOINTS=$DSH_EP" >> "$GITHUB_ENV"
+            fi
             curl -s -m 5 -H "Authorization: Bearer $KEY" http://127.0.0.1:18900/v1/models > /dev/null && \
-              echo "AI 网关就绪，key 已注入" || \
-              echo "AI 网关未就绪（答题将降级，视频挂机不受影响）"
+              echo "dsh 兜底网关就绪，端点表已组装" || \
+              echo "dsh 兜底网关未就绪（答题将降级，视频挂机不受影响）"
           else
-            echo "AI 网关 key 生成失败（答题将降级，视频挂机不受影响）"
+            echo "dsh 兜底网关 key 生成失败（答题将降级，视频挂机不受影响）"
           fi
 
       - name: 挂机刷课（tick）
@@ -72,6 +114,7 @@ jobs:
           # 运行前检查在 cx_watcher 账本层（345 分钟窗口）；force 供手动补班绕过
           FORCE: ${{ inputs.force }}
           FS_WEBHOOK: ${{ secrets.FS_WEBHOOK }}
+          # AI_ENDPOINTS 由前序步骤经 GITHUB_ENV 传入，无需在此声明
         run: python scripts/cx_watcher.py
 
       - name: 更新 README 课程状态看板（含账本 runtime.json 入仓）
