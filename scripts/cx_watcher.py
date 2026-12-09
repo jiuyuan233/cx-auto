@@ -326,7 +326,12 @@ def ai_answer(question: str, options: list[str]) -> str | None:
         data = r.json()
         return (data["choices"][0]["message"]["content"] or "").strip()
     except Exception as e:
-        log(f"  AI 调用失败: {str(e)[:80]}")
+        resp = ""
+        try:
+            resp = (r.text or "").replace("\n", " ")[:150]
+        except Exception:
+            pass
+        log(f"  AI 调用失败: {str(e)[:80]} | HTTP{getattr(r, 'status_code', '?')} 响应: {resp}")
         return None
 
 
