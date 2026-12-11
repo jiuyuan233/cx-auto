@@ -1,8 +1,8 @@
 {
- "updated_at": "2026-12-11 14:48",
- "videos": 49,
- "quizzes": 34,
- "finished": 1,
+ "updated_at": "2026-12-11 20:23",
+ "videos": 2,
+ "quizzes": 0,
+ "finished": 0,
  "courses": [
   {
    "course": "大学生职业生涯与发展规划",
@@ -11,8 +11,7 @@
    "left": 0,
    "done_pt": null,
    "total_pt": null,
-   "err": "",
-   "key": "269154829159619174"
+   "err": ""
   },
   {
    "course": "国家安全教育",
@@ -21,8 +20,7 @@
    "left": 0,
    "done_pt": null,
    "total_pt": null,
-   "err": "",
-   "key": "246136739158948930"
+   "err": ""
   },
   {
    "course": "2026级-校规校纪",
@@ -31,8 +29,7 @@
    "left": 0,
    "done_pt": null,
    "total_pt": null,
-   "err": "",
-   "key": "268371439158553251"
+   "err": ""
   },
   {
    "course": "计算思维与人工智能16044261,16044262,16044263,16044264(111)",
@@ -41,8 +38,7 @@
    "left": 0,
    "done_pt": null,
    "total_pt": null,
-   "err": "",
-   "key": "268023551157077943"
+   "err": ""
   },
   {
    "course": "建筑环境与能源应用工程概论",
@@ -51,8 +47,7 @@
    "left": 0,
    "done_pt": 17,
    "total_pt": 17,
-   "err": "",
-   "key": "228141406157088208"
+   "err": ""
   },
   {
    "course": "2026-2027第一学期星期一下午七八体育课",
@@ -61,8 +56,7 @@
    "left": 0,
    "done_pt": null,
    "total_pt": null,
-   "err": "",
-   "key": "268016715157062544"
+   "err": ""
   },
   {
    "course": "军事理论（同济大学版）",
@@ -71,14 +65,13 @@
    "left": 0,
    "done_pt": 262,
    "total_pt": 262,
-   "err": "",
-   "key": "268008349157042838"
+   "err": ""
   },
   {
    "course": "建筑环境与能源应用工程虚拟教研室",
    "videos": 2,
    "quizzes": 0,
-   "left": 0,
+   "left": 14,
    "done_pt": 8,
    "total_pt": 123,
    "err": "",
@@ -91,38 +84,34 @@
    "left": 0,
    "done_pt": 46,
    "total_pt": 46,
-   "err": "",
-   "key": "214014802153270975"
+   "err": ""
   },
   {
    "course": "大学生心理健康教育（智慧课程）",
-   "videos": 46,
-   "quizzes": 33,
-   "left": 219,
+   "videos": 0,
+   "quizzes": 0,
+   "left": 239,
    "done_pt": 39,
    "total_pt": 257,
-   "err": "",
-   "key": "260598171156188851"
-  },
-  {
-   "course": "新世纪大学英语综合教程(一)",
-   "videos": 1,
-   "quizzes": 1,
-   "left": 24,
-   "done_pt": 14,
-   "total_pt": 57,
-   "err": "",
-   "key": "201780805156400069"
+   "err": ""
   },
   {
    "course": "新世纪大学英语综合教程(一)",
    "videos": 0,
    "quizzes": 0,
-   "left": 25,
+   "left": 0,
+   "done_pt": 14,
+   "total_pt": 57,
+   "err": ""
+  },
+  {
+   "course": "新世纪大学英语综合教程(一)",
+   "videos": 0,
+   "quizzes": 0,
+   "left": 0,
    "done_pt": 13,
    "total_pt": 57,
-   "err": "",
-   "key": "201780805156290484"
+   "err": ""
   },
   {
    "course": "高等数学A",
@@ -131,8 +120,7 @@
    "left": 81,
    "done_pt": 1,
    "total_pt": 214,
-   "err": "",
-   "key": "219232606153566712"
+   "err": ""
   },
   {
    "course": "军事理论课教学",
@@ -141,8 +129,7 @@
    "left": 0,
    "done_pt": 0,
    "total_pt": 0,
-   "err": "",
-   "key": "205372276154422672"
+   "err": ""
   }
  ]
 }
