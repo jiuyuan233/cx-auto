@@ -341,9 +341,20 @@ def ai_answer(question: str, options: list[str], kind: str = "choice") -> str | 
                 "model": model,
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": 0,
+                # reasoning 型模型（Qwen3.6/gpt-oss 等）先思考后输出：不传
+                # max_tokens 时部分网关默认上限过小，思考未完即截断、
+                # content 为空；500 覆盖思考+短答案
+                "max_tokens": 500,
             }, headers=headers)
             data = r.json()
-            text = (data["choices"][0]["message"]["content"] or "").strip()
+            msg = data["choices"][0]["message"]
+            text = (msg.get("content") or "").strip()
+            if not text and msg.get("reasoning"):
+                # content 未轮到/为空而 reasoning 有内容：取思考尾部兜底
+                # （reasoning 模型收敛处通常就是答案本身）
+                tail = msg["reasoning"].strip().splitlines()[-1].strip()
+                if tail:
+                    text = tail
             if text:
                 return text
             log(f"  AI 端点{idx} 空响应")

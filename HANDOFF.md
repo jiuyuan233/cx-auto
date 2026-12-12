@@ -98,12 +98,21 @@ FCC（127.0.0.1:8082，仅有 NIM key 时）
 → dsh iceman-free（EAC 车道，独立额度）
 → dsh glm/mimo/nemotron/hy4/seaglass/subq/flint/big-pickle/…
 （kilo-auto/free 为 Kilo 车道；jev-1.13-free 地区受限已排除）
+→ OVHcloud 匿名直连 ×6（**免 key 免注册**，2 RPM/IP/模型独立限速：
+  Qwen3.6/Qwen3.8/qwen3.6-35b/Qwen3.5-9B/gpt-oss-20b/Llama-70B——
+  网关全挂时的终极兜底，Actions 独享 IP 上限速宽松）
 ```
 
 - `ai_answer(question, options, kind)`：kind 分 choice/blank/short 三种
   prompt（填空要求精确答案、多空 `|` 分隔；多空按 textarea 数拆填）
+- 请求带 `max_tokens: 500`（reasoning 型模型先思考后输出，不传则部分
+  网关默认上限过小导致 content 恒空）；content 空而 reasoning 有内容时
+  取思考尾行兜底
 - 每端点失败打一行日志（HTTP 状态+响应体前 120 字符）→ 自动切下一站
 - **诊断利器**：`grep 'AI 端点' <日志>` 直接看到每站的失败原因
+- **OVH 车道注意**：热门模型（Llama-70B）在共享出口 IP 上易被他人打爆
+  （本沙箱实测）；Actions runner 独享 IP 无此问题。`dan1471/FREE-openai-keys`
+  等公共 key 集合仓库是假的（键盘模式伪串），勿信
 
 ## 8. 坑与陷阱（前人踩过的）
 

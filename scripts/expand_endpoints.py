@@ -34,6 +34,22 @@ PREF = [
 ]
 EXCLUDE = {"jev-1.13-free"}       # 地区限制（本地实测 403）
 
+# OVHcloud AI Endpoints 匿名免费端点：免 key 免注册直连（2026-12-12 实测
+# 出话）。限速按模型独立（2 RPM/IP/模型），多模型轮换合计 ≈8-10 RPM——
+# 作为 dsh 网关之后的终极兜底车道：网关起不来/全车道 429 时答题仍有出口。
+# 模型选取依据实测：热门模型（Meta-Llama-70B）在共享出口 IP 上易被邻居
+# 耗尽配额，故选冷门可用款；模型名取自其 /v1/models 清单
+OVH_BASE = "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1"
+OVH_MODELS = [
+    "Qwen3.6-27B",
+    "Qwen3.8-27B",
+    "qwen3.6-35b-a3b",
+    "Qwen3.5-9B",
+    "gpt-oss-20b",
+    "Meta-Llama-3_3-70B-Instruct",   # 非 reasoning 直出；沙箱共享 IP 曾
+                                     # 被邻居打爆，Actions 独享 IP 可用
+]
+
 
 def main() -> None:
     models_file = sys.argv[1] if len(sys.argv) > 1 else "/tmp/ai-gw-models.json"
@@ -50,10 +66,13 @@ def main() -> None:
         ordered = [FALLBACK_MODEL]
     base = "http://127.0.0.1:18900/v1"
     eps = [f"{base}|{key}|{m}" for m in ordered]
+    # 追加 OVH 匿名端点（key 空 = 无 Authorization 头，ai_endpoints 已支持）
+    eps += [f"{OVH_BASE}||{m}" for m in OVH_MODELS]
     prev = os.environ.get("AI_ENDPOINTS", "")
     full = (prev + ";" if prev else "") + ";".join(eps)
     print(f"AI_ENDPOINTS={full}")
-    print(f"# expand_endpoints: dsh 端点 {len(eps)} 条，总端点 {full.count(chr(59)) + 1} 条",
+    print(f"# expand_endpoints: dsh 端点 {len(eps) - len(OVH_MODELS)} 条 + "
+          f"OVH 匿名 {len(OVH_MODELS)} 条，总端点 {full.count(chr(59)) + 1} 条",
           file=sys.stderr)
 
 
