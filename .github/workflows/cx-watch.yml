@@ -98,22 +98,13 @@ jobs:
           # 读出本次启动生成的 key，经 GITHUB_ENV 传给后续刷课步骤
           KEY=$(python3 -c "import json;print(json.load(open('/tmp/ai-gw-home/settings.json')).get('forwardKey',''))" 2>/dev/null || true)
           if [ -n "$KEY" ]; then
-            # 模型从网关清单自动选取（免费车道偏好序 deepseek→glm→mimo→flint），
-            # 上游清单变动时自动对齐——此前硬编码 gpt-4o-mini 不在清单中，404 致答题全败
-            MODELS_JSON=$(curl -s -m 8 -H "Authorization: Bearer $KEY" http://127.0.0.1:18900/v1/models)
-            PREF=deepseek-v4.1-flash-free,glm-5.3-flash-free,mimo-v2.6-flash-free,flint-40b-free
-            MODEL=$(printf '%s' "$MODELS_JSON" | MODEL_PREF="$PREF" python3 -c \
-              "import json,os,sys; ids=[m['id'] for m in json.load(sys.stdin).get('data',[])]; pref=os.environ['MODEL_PREF'].split(','); print(next((m for m in pref if m in ids), ids[0] if ids else 'deepseek-v4.1-flash-free'))" \
-              2>/dev/null || echo deepseek-v4.1-flash-free)
-            [ -z "$MODEL" ] && MODEL=deepseek-v4.1-flash-free
-            DSH_EP="http://127.0.0.1:18900/v1|$KEY|$MODEL"
-            # 端点表组装：FCC 主路在前（若已就绪），dsh 兜底在后
-            if [ -n "$AI_ENDPOINTS" ]; then
-              echo "AI_ENDPOINTS=$AI_ENDPOINTS;$DSH_EP" >> "$GITHUB_ENV"
-            else
-              echo "AI_ENDPOINTS=$DSH_EP" >> "$GITHUB_ENV"
-            fi
-            echo "dsh 兜底网关就绪，模型=$MODEL"
+            # 端点表展开：网关清单里每个免费模型各成一条端点，ai_answer 逐条 failover。
+            # 多车道分散（本地实测 9/10 模型出话）：OpenCode 渠道（deepseek/glm/mimo 等）
+            # 白天额度易耗尽（HTTP429），自动切 EAC/Kilo 等独立额度车道；
+            # 排除实测有地区限制的 jev-1.13-free；清单拉取失败回退已验证模型
+            curl -s -m 10 -H "Authorization: Bearer $KEY" http://127.0.0.1:18900/v1/models > /tmp/ai-gw-models.json
+            DSH_KEY="$KEY" python3 scripts/expand_endpoints.py /tmp/ai-gw-models.json >> "$GITHUB_ENV"
+            echo "dsh 端点表已展开（清单模型逐条 failover，FCC 主路在前）"
           else
             echo "dsh 兜底网关 key 生成失败（答题将降级，视频挂机不受影响）"
           fi
