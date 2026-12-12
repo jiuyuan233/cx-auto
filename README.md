@@ -104,10 +104,13 @@ vendor/dsh-gateway/       # dsh 网关固化副本（efa54c24，已验证出话�
 pip install -r requirements.txt
 playwright install chromium
 export CX_PHONE=xxx CX_PASSWORD=xxx CX_COURSE=军事理论   # CX_COURSE 可选，过滤课程
-# AI 答题（可选；不起任何网关则答题降级，视频挂机不受影响）。
-# 多站互补：AI_ENDPOINTS 顺序即优先级（base|key|model，多站用 ; 分隔），失败自动切下一站：
-#   node <dsh-our-free-model>/packages/standalone/cli.mjs
-#   DSH_KEY=$(python3 -c "import json;print(json.load(open('$HOME/.our-free-model/settings.json'))['forwardKey'])")
-#   export AI_ENDPOINTS="http://127.0.0.1:8082/v1||nvidia_nim/nvidia/nemotron-3-ultra-550b-a55b;http://127.0.0.1:18900/v1|$DSH_KEY|gpt-4o-mini"
+# AI 答题（可选；不起网关则答题降级，视频挂机不受影响）。
+# 网关用仓库固化副本（需 Node >= 24 与 bun：npm i -g bun）：
+#   cd vendor/dsh-gateway && npm install
+#   OUR_FREE_MODEL_BUN=$(command -v bun) node packages/standalone/cli.mjs --data-dir /tmp/ofm &
+#   DSH_KEY=$(python3 -c "import json;print(json.load(open('/tmp/ofm/settings.json'))['forwardKey'])")
+# 端点表（AI_ENDPOINTS = base|key|model，多端点用 ; 分隔，失败自动切下一站；
+# 模型名取网关清单真实值，OpenCode 车道白天额度波动，多列几条更稳）：
+#   export AI_ENDPOINTS="http://127.0.0.1:18900/v1|$DSH_KEY|deepseek-v4.1-flash-free;http://127.0.0.1:18900/v1|$DSH_KEY|iceman-free"
 RUN_BUDGET_MIN=15 python scripts/cx_watcher.py
 ```

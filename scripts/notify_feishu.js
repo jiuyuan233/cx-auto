@@ -11,6 +11,7 @@
  *   NOTIFY_KIND  — 卡头样式（cx = 🎓 刷课助手）
  *   GITHUB_REPOSITORY / GITHUB_RUN_ID — Actions 自动注入，生成「查看运行日志」按钮
  */
+const http = require('http');
 const https = require('https');
 
 // 脱敏：消息文本来自 Actions 日志环境，防御性洗掉可能混入的密钥/Cookie 片段
@@ -76,8 +77,12 @@ function buildCard(text) {
 function post(p, done) {
     const data = JSON.stringify(p);
     const parsed = new URL(webhook);
-    const req = https.request({
+    // 按 webhook 协议选模块并带上显式端口——生产飞书是 https(443)，
+    // 自建 http 代理或本地 mock 时旧实现强制 https+443 会连不上
+    const lib = parsed.protocol === 'http:' ? http : https;
+    const req = lib.request({
         hostname: parsed.hostname,
+        port: parsed.port || (parsed.protocol === 'http:' ? 80 : 443),
         path: parsed.pathname + parsed.search,
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) }
