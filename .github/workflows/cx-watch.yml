@@ -82,14 +82,12 @@ jobs:
           pip install -r requirements.txt
           playwright install chromium --with-deps
 
-      - name: 启动 dsh 兜底网关（dsh-our-free-model）
+      - name: 启动 dsh 兜底网关（仓库固化版 vendor/dsh-gateway，无需上游网络）
         run: |
-          # 锁定 2026-12-12 验证可用的 dsh 版本（上游重构期 main 曾破损缺
-          # src/core/runtime.js 致网关起不来）；锁点失效时回退 main
-          rm -rf /tmp/ai-gw && mkdir -p /tmp/ai-gw && cd /tmp/ai-gw
-          git init -q && git remote add origin https://github.com/Ebony-Vinyl/dsh-our-free-model.git
-          git fetch -q --depth 1 origin efa54c24861544dd44fcc8455aa62b1655a1a5bf && git checkout -q FETCH_HEAD || \
-            { git fetch -q --depth 1 origin main && git checkout -q FETCH_HEAD; }
+          # 固化副本随本仓库走（版本/裁剪/升级通道见 vendor/dsh-gateway/VENDOR.md
+          # 与 scripts/update_dsh_vendor.sh）——上游重构期 main 曾多次破损，
+          # 固化后班次不再受上游网络与破损影响
+          cd vendor/dsh-gateway
           npm install --no-audit --no-fund || true
           # deepseek-v4.1-flash-free 走 OpenCode 免费车道，上游推理需要本机 Bun——
           # 未装时网关返回 HTTP502「需要本机 Bun」；显式把路径写入 OUR_FREE_MODEL_BUN
@@ -99,6 +97,7 @@ jobs:
           # 独立数据目录固定 key 文件位置；网关每次启动自动生成随机 forwardKey
           (node packages/standalone/cli.mjs --data-dir /tmp/ai-gw-home > /tmp/ai-gw.log 2>&1 &) || true
           sleep 15
+          cd "$GITHUB_WORKSPACE"
           # 读出本次启动生成的 key，经 GITHUB_ENV 传给后续刷课步骤
           KEY=$(python3 -c "import json;print(json.load(open('/tmp/ai-gw-home/settings.json')).get('forwardKey',''))" 2>/dev/null || true)
           if [ -n "$KEY" ]; then

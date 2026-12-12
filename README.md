@@ -92,6 +92,9 @@ scripts/scheduler.py      # 定时任务体系：班次门禁/课程轮转/班�
 scripts/cx_watcher.py     # 刷课引擎：登录 → 视频挂机 + 测验作答 → 状态落盘
 scripts/update_readme.py  # 渲染 data/status.json → README 课程状态表
 scripts/notify_feishu.js  # 飞书卡片推送（cx 卡头 + 日志按钮）
+scripts/expand_endpoints.py       # dsh 网关免费模型 → AI_ENDPOINTS 端点表展开
+scripts/update_dsh_vendor.sh      # dsh 固化副本升级通道（拉上游 commit → 替换 → 验证 → 提交）
+vendor/dsh-gateway/       # dsh 网关固化副本（efa54c24，已验证出话；不追上游 main）
 .github/workflows/cx-watch.yml  # 唯一 workflow：装依赖 → AI 网关 → 刷课 → 落账 → 通知
 ```
 
