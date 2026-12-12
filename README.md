@@ -64,6 +64,11 @@
   > 345 分钟检查窗口，不堆积；有效刷课 ≈11 小时/天（08:15-21:00 窗口，约 2 班）
 - **通知规则**：完全刷完一整门课才推飞书卡片；没完成不发、已记账不重复发；
   程序异常才报 ⚠️
+- **AI 答题四层防线**（逐条 failover，全败则跳题不丢进度）：
+  FCC 主路（配 `NVIDIA_NIM_API_KEY` 才启用）→ dsh 网关多车道
+  （deepseek/iceman/glm/mimo 等约 10 条，OpenCode 车道白天额度波动、
+  EAC/Kilo 车道独立额度）→ **OVHcloud 匿名免费端点 ×6**
+  （免 key 免注册直连，每模型独立限速 2 RPM/IP，网关全挂时的终极兜底）
 
 ## 触发路线（双线保底）
 
@@ -92,7 +97,8 @@ scripts/scheduler.py      # 定时任务体系：班次门禁/课程轮转/班�
 scripts/cx_watcher.py     # 刷课引擎：登录 → 视频挂机 + 测验作答 → 状态落盘
 scripts/update_readme.py  # 渲染 data/status.json → README 课程状态表
 scripts/notify_feishu.js  # 飞书卡片推送（cx 卡头 + 日志按钮）
-scripts/expand_endpoints.py       # dsh 网关免费模型 → AI_ENDPOINTS 端点表展开
+scripts/expand_endpoints.py       # AI 端点表展开：dsh 网关免费模型（多车道 failover）
+                                   # + OVHcloud 匿名免费端点（免 key 终极兜底）
 scripts/update_dsh_vendor.sh      # dsh 固化副本升级通道（拉上游 commit → 替换 → 验证 → 提交）
 vendor/dsh-gateway/       # dsh 网关固化副本（efa54c24，已验证出话；不追上游 main）
 .github/workflows/cx-watch.yml  # 唯一 workflow：装依赖 → AI 网关 → 刷课 → 落账 → 通知
