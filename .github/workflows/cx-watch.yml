@@ -84,8 +84,12 @@ jobs:
 
       - name: 启动 dsh 兜底网关（dsh-our-free-model）
         run: |
-          git clone --depth 1 https://github.com/Ebony-Vinyl/dsh-our-free-model.git /tmp/ai-gw
-          cd /tmp/ai-gw
+          # 锁定 2026-12-12 验证可用的 dsh 版本（上游重构期 main 曾破损缺
+          # src/core/runtime.js 致网关起不来）；锁点失效时回退 main
+          rm -rf /tmp/ai-gw && mkdir -p /tmp/ai-gw && cd /tmp/ai-gw
+          git init -q && git remote add origin https://github.com/Ebony-Vinyl/dsh-our-free-model.git
+          git fetch -q --depth 1 origin efa54c24861544dd44fcc8455aa62b1655a1a5bf && git checkout -q FETCH_HEAD || \
+            { git fetch -q --depth 1 origin main && git checkout -q FETCH_HEAD; }
           npm install --no-audit --no-fund || true
           # deepseek-v4.1-flash-free 走 OpenCode 免费车道，上游推理需要本机 Bun——
           # 未装时网关返回 HTTP502「需要本机 Bun」；显式把路径写入 OUR_FREE_MODEL_BUN
