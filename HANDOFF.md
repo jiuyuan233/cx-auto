@@ -86,34 +86,42 @@ cx_watcher.main（scripts/cx_watcher.py，刷课引擎）
 | AI 端点表逐条 failover（约 10 条） | OpenCode 渠道免费额度全网共享，白天必 429；EAC/Kilo（iceman/kilo-auto 等）额度独立——实测 9/10 模型出话 |
 | 网关模型名**从清单动态选取** | 硬编码模型名吃过 404 大亏（gpt-4o-mini 不在 dsh 清单里，答题全败一周才确诊） |
 | Bun 预装 + `OUR_FREE_MODEL_BUN` | deepseek 等走 OpenCode 车道需本机 Bun 推理，未装 502 |
-| NIM 直连为答题首站 | 个人 key 最可靠（2026-12-13 实测出话，Secret 已配置）；公共池白天 429 轮不上，个人 key 才是真正保底。FCC 路由已移除：同为路由 NIM，直连少一层故障点且每班省装依赖 1-2 分钟 |
+| NIM 直连排链尾做纯保底 | 用户 2026-12-13 担心免费额度被冲完：实测每班答题调用约 40 次，若 NIM 在链首则 1000 credits 约两周耗尽。改链尾 + 轻量模型（inkling-2-mini）+ 日配额 50 + 答案缓存 + 熔断五重省额。FCC 路由已移除（同为路由 NIM，直连少一层故障点且每班省装依赖） |
 | cron-job.org 保留双线 | GitHub cron 高峰延迟是常态（实测拖 4–15h）；备路分秒不差 |
 
 ## 7. AI 答题链路（细节）
 
 ```
 AI_ENDPOINTS = "base|key|model;base|key|model;..."  （顺序即优先级）
-NIM 直连（integrate.api.nvidia.com，Secret NVIDIA_NIM_API_KEY 已配置，
-  模型 nvidia/nemotron-3-ultra-550b-a55b——2026-12-13 实测出话 "OK"）
-→ chatanywhere 中转（api.chatanywhere.tech，Secret CHATANYWHERE_API_KEY
-  可选；chatanywhere.tech 绑 GitHub 领 key：每周 5 万点 + 100 请求/天，
-  模型 gpt-4o-mini）
-→ dsh deepseek-v4.1-flash-free（OpenCode 车道，深夜有额度白天 429）
+dsh deepseek-v4.1-flash-free（OpenCode 车道，深夜有额度白天 429）
 → dsh iceman-free（EAC 车道，独立额度）
 → dsh glm/mimo/nemotron/hy4/seaglass/subq/flint/big-pickle/…
 （kilo-auto/free 为 Kilo 车道；jev-1.13-free 地区受限已排除）
 → OVHcloud 匿名直连 ×6（**免 key 免注册**，2 RPM/IP/模型独立限速：
   Qwen3.6/Qwen3.8/qwen3.6-35b/Qwen3.5-9B/gpt-oss-20b/Llama-70B——
-  网关全挂时的终极兜底，Actions 独享 IP 上限速宽松）
+  Actions 独享 IP 上限速宽松）
+→ chatanywhere 中转（api.chatanywhere.tech，Secret CHATANYWHERE_API_KEY
+  可选；每周 5 万点 + 100 请求/天，模型 gpt-4o-mini）
+→ NIM 直连纯保底（integrate.api.nvidia.com，Secret NVIDIA_NIM_API_KEY
+  已配置；模型 thinkingmachines/inkling-2-mini——content 直答非
+  reasoning 型，2026-12-13 实测单选题端到端答 "B" 正确）
 ```
 
+- **额度保护三件套**（用户 2026-12-13 担心免费额度被冲完而设计）：
+  ① NIM/CA 排链尾——公共池活着时零消耗；② 个人端点日配额（NIM 50 次/天
+  `NIM_DAILY_LIMIT` 可调、CA 90 次/天，账本 nim_usage 跨班记账、日期
+  翻转自动清零）；③ 答案缓存（题干+选项+题型 md5 → 答案，账本 ans_cache
+  持久化跨班，同题零消耗，上限 800 条 LRU）+ 熔断（端点连续 3 败冷冻
+  10 分钟，failover 不逐题空撞死车道）
 - `ai_answer(question, options, kind)`：kind 分 choice/blank/short 三种
   prompt（填空要求精确答案、多空 `|` 分隔；多空按 textarea 数拆填）
 - 请求带 `max_tokens: 500`（reasoning 型模型先思考后输出，不传则部分
-  网关默认上限过小导致 content 恒空）；content 空而 reasoning 有内容时
-  取思考尾行兜底
+  网关默认上限过小导致 content 恒空）；content 空时思考尾行兜底——
+  兼容 reasoning（dsh/OVH 系）与 reasoning_content（NIM/DeepSeek 系）
+  两种字段名
 - 每端点失败打一行日志（HTTP 状态+响应体前 120 字符）→ 自动切下一站
-- **诊断利器**：`grep 'AI 端点' <日志>` 直接看到每站的失败原因
+- **诊断利器**：`grep 'AI 端点\|AI 熔断\|AI 缓存\|日配额' <日志>`——
+  每站失败原因/熔断/缓存命中/配额状态一目了然
 - **OVH 车道注意**：热门模型（Llama-70B）在共享出口 IP 上易被他人打爆
   （本沙箱实测）；Actions runner 独享 IP 无此问题。`dan1471/FREE-openai-keys`
   等公共 key 集合仓库是假的（键盘模式伪串），勿信
@@ -198,6 +206,9 @@ curl -s http://127.0.0.1:18900/v1/chat/completions -H "Authorization: Bearer $KE
    NIM 之后；不配也不影响现有链路。
 5. **NVIDIA NIM key 已配进 Secret（2026-12-13）且在对话中暴露过**——
    若发现额度被陌生人消耗，到 build.nvidia.com 撤销重发并更新 Secret。
+   额度模型：日配额 50 次封顶（`NIM_DAILY_LIMIT` 环境变量可调），
+   1000 credits 最坏撑 20 天；实际上公共池深夜恢复 + 答案缓存命中，
+   日均真实消耗远低于上限。
 6. **wool-gathering 侦察结论**（2026-12-13）：仓库内 AI 车的中转站
    （KeyVia/纯血/DaShanAI）均为充值优惠型（送 ¥10 需充值转化），无
    "每日免费刷新"，不适合无人值守日刷；其中可用型只有 chatanywhere

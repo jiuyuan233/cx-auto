@@ -39,9 +39,11 @@ PREF = [
 ]
 EXCLUDE = {"jev-1.13-free"}       # 地区限制（本地实测 403）
 
-# 个人 key 直连段（未配对应 Secret 时自动跳过该段）
+# 个人 key 直连段（纯保底，排链尾；未配对应 Secret 时自动跳过该段）
 NIM_BASE = "https://integrate.api.nvidia.com/v1"
-NIM_MODEL = "nvidia/nemotron-3-ultra-550b-a55b"   # 2026-12-13 实测出话
+NIM_MODEL = "thinkingmachines/inkling-2-mini"   # 轻量直答款：
+# 2026-12-13 实测 content 直出「北京」（非 reasoning 型，无需思考耗额）
+# ——credit 消耗低于 ultra-550b，答题够用且额度更省
 CA_BASE = "https://api.chatanywhere.tech"         # 国内中转，延时低
 CA_MODEL = "gpt-4o-mini"          # 免费档计点最省，答题够用
 
@@ -76,23 +78,25 @@ def main() -> None:
     if not ordered:
         ordered = [FALLBACK_MODEL]
     base = "http://127.0.0.1:18900/v1"
-    # 个人 key 直连段（最可靠，公共池 429 轮不上时的真正保底）
+    # 个人 key 直连段（纯保底，排链尾）：公共池（dsh→OVH）活着时不消耗
+    # 个人额度；ai_answer 的熔断机制让前序死车道快速跳过直达保底；
+    # NIM/CA 受日配额保护（cx_watcher.AI_PERSONAL_QUOTA）
     personal = []
-    nim_key = os.environ.get("NVIDIA_NIM_API_KEY", "")
-    if nim_key:
-        personal.append(f"{NIM_BASE}|{nim_key}|{NIM_MODEL}")
     ca_key = os.environ.get("CHATANYWHERE_API_KEY", "")
     if ca_key:
         personal.append(f"{CA_BASE}|{ca_key}|{CA_MODEL}")
+    nim_key = os.environ.get("NVIDIA_NIM_API_KEY", "")
+    if nim_key:
+        personal.append(f"{NIM_BASE}|{nim_key}|{NIM_MODEL}")
     dsh_eps = [f"{base}|{key}|{m}" for m in ordered]
-    # 追加 OVH 匿名端点（key 空 = 无 Authorization 头，ai_endpoints 已支持）
+    # OVH 匿名端点（key 空 = 无 Authorization 头，ai_endpoints 已支持）
     ovh_eps = [f"{OVH_BASE}||{m}" for m in OVH_MODELS]
-    eps = personal + dsh_eps + ovh_eps
+    eps = dsh_eps + ovh_eps + personal
     prev = os.environ.get("AI_ENDPOINTS", "")
     full = (prev + ";" if prev else "") + ";".join(eps)
     print(f"AI_ENDPOINTS={full}")
-    print(f"# expand_endpoints: 个人直连 {len(personal)} 条 + "
-          f"dsh 车道 {len(dsh_eps)} 条 + OVH 匿名 {len(ovh_eps)} 条，"
+    print(f"# expand_endpoints: dsh 车道 {len(dsh_eps)} 条 + OVH 匿名 "
+          f"{len(ovh_eps)} 条 + 个人保底 {len(personal)} 条（链尾），"
           f"总端点 {full.count(chr(59)) + 1} 条",
           file=sys.stderr)
 

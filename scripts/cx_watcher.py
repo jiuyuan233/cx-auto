@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -305,8 +306,9 @@ def watch_video(page: Page, deadline_ts: float,
 # ---------------------------------------------------------------------------
 def ai_endpoints() -> list[tuple[str, str, str]]:
     """AI 端点列表（顺序即优先级）。AI_ENDPOINTS 格式：base|key|model，
-    多端点用 ; 分隔（FCC 主路在前、dsh 兜底在后）；未设置时回退旧单端点
-    变量 AI_BASE_URL / AI_API_KEY / AI_MODEL。"""
+    多端点用 ; 分隔；未设置时回退旧单端点变量 AI_BASE_URL / AI_API_KEY /
+    AI_MODEL。个人 key 端点（NIM/chatanywhere）由 expand_endpoints 排在
+    链尾作保底——公共池（dsh/OVH）活着时不消耗个人额度。"""
     spec = os.environ.get("AI_ENDPOINTS", "")
     eps: list[tuple[str, str, str]] = []
     for chunk in filter(None, (c.strip() for c in spec.split(";"))):
@@ -319,10 +321,88 @@ def ai_endpoints() -> list[tuple[str, str, str]]:
              os.environ.get("AI_MODEL", "gpt-4o-mini"))]
 
 
+# ---------------------------------------------------------------------------
+# AI 调用控制：熔断 / 个人端点日配额 / 答案缓存
+# ---------------------------------------------------------------------------
+# 熔断：同一端点连续失败 3 次冷冻 10 分钟（429/超时型失败快速止损，
+# 后续题目不再逐条撞死车道，failover 直达活端点）
+AI_FAIL_BREAKS: dict[str, list] = {}      # "base|model" → [连续失败数, 冷冻截止ts]
+AI_BREAK_N = 3
+AI_BREAK_SECS = 600
+
+# 个人 key 端点日配额（保底额度省着用）：跨班经账本 nim_usage 持久化
+AI_PERSONAL_QUOTA = {
+    "integrate.api.nvidia.com": int(os.environ.get("NIM_DAILY_LIMIT", "50")),
+    "api.chatanywhere.tech": 90,          # 官方 100 请求/天，留 10 余量
+}
+AI_PERSONAL_USAGE = {"date": "", "count": 0}
+
+# 答案缓存：同题（跨班重复出现的测验题）零消耗；经账本 ans_cache 持久化
+AI_ANS_CACHE: dict[str, str] = {}
+AI_CACHE_MAX = 800
+
+
+def _ep_id(base: str, model: str) -> str:
+    return f"{base}|{model}"
+
+
+def _ep_frozen(ep: str) -> bool:
+    st = AI_FAIL_BREAKS.get(ep)
+    return bool(st and len(st) == 2 and st[1] > time.time())
+
+
+def _ep_fail(ep: str) -> None:
+    st = AI_FAIL_BREAKS.get(ep) or [0, 0.0]
+    st[0] = int(st[0]) + 1
+    if st[0] >= AI_BREAK_N:
+        AI_FAIL_BREAKS[ep] = [0, time.time() + AI_BREAK_SECS]
+        log(f"  AI 熔断 {ep.split('/v1')[0].split('//')[-1]}×{ep.split('|')[-1]} "
+            f"10 分钟（连续 {AI_BREAK_N} 次失败）")
+    else:
+        AI_FAIL_BREAKS[ep] = st
+
+
+def _ep_ok(ep: str) -> None:
+    AI_FAIL_BREAKS.pop(ep, None)
+
+
+def _personal_allow(base: str, now: datetime) -> bool:
+    for host, limit in AI_PERSONAL_QUOTA.items():
+        if host in base:
+            today = f"{now:%F}"
+            if AI_PERSONAL_USAGE["date"] != today:
+                AI_PERSONAL_USAGE.update(date=today, count=0)
+            if AI_PERSONAL_USAGE["count"] >= limit:
+                return False
+            return True
+    return True
+
+
+def _personal_charge(base: str, now: datetime) -> None:
+    for host in AI_PERSONAL_QUOTA:
+        if host in base:
+            today = f"{now:%F}"
+            if AI_PERSONAL_USAGE["date"] != today:
+                AI_PERSONAL_USAGE.update(date=today, count=0)
+            AI_PERSONAL_USAGE["count"] = int(AI_PERSONAL_USAGE["count"]) + 1
+            return
+
+
+def _cache_key(question: str, options: list[str], kind: str) -> str:
+    raw = question + "|" + "|".join(options) + "|" + kind
+    return hashlib.md5(raw.encode("utf-8")).hexdigest()
+
+
 def ai_answer(question: str, options: list[str], kind: str = "choice") -> str | None:
     """返回答案文本；多端点按序 failover，全部失败返回 None。
     kind：choice=选择/判断（带选项）；blank=填空（答案精确、多空用 | 分隔）；
-    short=简答（2-3 句）。"""
+    short=简答（2-3 句）。缓存命中直接返回（同题零消耗）；连续失败端点
+    熔断跳过；个人 key 端点（NIM/chatanywhere）受日配额保护。"""
+    ck = _cache_key(question, options, kind)
+    hit = AI_ANS_CACHE.get(ck)
+    if hit:
+        log("  AI 缓存命中（同题零消耗）")
+        return hit
     if options:
         opts = "\n".join(f"{chr(65 + i)}. {o}" for i, o in enumerate(options))
         prompt = (f"回答以下题目。只输出答案字母（多选用逗号分隔，如 A,C）；"
@@ -333,7 +413,14 @@ def ai_answer(question: str, options: list[str], kind: str = "choice") -> str | 
     else:
         prompt = (f"用 2-3 句话简短回答以下简答题，内容通顺合理即可，"
                   f"不要输出字母选项。\n题目：{question}")
+    now = datetime.now(CST)
     for idx, (base, key, model) in enumerate(ai_endpoints(), 1):
+        ep = _ep_id(base, model)
+        if _ep_frozen(ep):
+            continue
+        if not _personal_allow(base, now):
+            log(f"  AI 端点{idx} 日配额已满（{base.split('//')[-1]}），跳过")
+            continue
         r = None
         try:
             headers = {"Authorization": f"Bearer {key}"} if key else {}
@@ -349,16 +436,27 @@ def ai_answer(question: str, options: list[str], kind: str = "choice") -> str | 
             data = r.json()
             msg = data["choices"][0]["message"]
             text = (msg.get("content") or "").strip()
-            if not text and msg.get("reasoning"):
-                # content 未轮到/为空而 reasoning 有内容：取思考尾部兜底
-                # （reasoning 模型收敛处通常就是答案本身）
-                tail = msg["reasoning"].strip().splitlines()[-1].strip()
-                if tail:
-                    text = tail
+            if not text:
+                # content 未轮到/为空而思考字段有内容：取思考尾部兜底。
+                # 兼容两种字段名：reasoning（dsh/OVH Qwen3.6 系）与
+                # reasoning_content（NIM/DeepSeek 系）
+                think = (msg.get("reasoning") or msg.get("reasoning_content")
+                         or "").strip()
+                if think:
+                    tail = think.splitlines()[-1].strip()
+                    if tail:
+                        text = tail
             if text:
+                _ep_ok(ep)
+                _personal_charge(base, now)
+                AI_ANS_CACHE[ck] = text
+                while len(AI_ANS_CACHE) > AI_CACHE_MAX:
+                    AI_ANS_CACHE.pop(next(iter(AI_ANS_CACHE)))
                 return text
+            _ep_fail(ep)
             log(f"  AI 端点{idx} 空响应")
         except Exception as e:
+            _ep_fail(ep)
             resp = ""
             try:
                 resp = (r.text or "").replace("\n", " ")[:120]
@@ -664,6 +762,10 @@ def main() -> None:
     # 本函数只负责执行（选课 → 刷课 → 记账）
     now = datetime.now(CST)
     rt = load_ledger()
+    # 跨班恢复 AI 调用控制状态：个人端点日配额（NIM/CA 省着用）+ 答案缓存
+    # （同题跨班零消耗）——日期翻转时 _personal_allow 会自动清零配额
+    AI_PERSONAL_USAGE.update(rt.get("nim_usage") or {})
+    AI_ANS_CACHE.update(rt.get("ans_cache") or {})
     iso = now.isoformat(timespec="seconds")
     force = force_enabled()
     reason = gate(now, rt, force)
@@ -798,6 +900,9 @@ def main() -> None:
         log("常规成功静默轮，无待推内容")
     log(f"本轮: 视频 {snap['videos']} 测验 {snap['quizzes']}，"
         f"处理 {len(results)}/{len(courses)} 门")
+    # AI 调用控制状态落账：日配额计数 + 答案缓存（跨班复用，同题零消耗）
+    rt["nim_usage"] = dict(AI_PERSONAL_USAGE)
+    rt["ans_cache"] = dict(AI_ANS_CACHE)
     save_ledger(rt)
 
 

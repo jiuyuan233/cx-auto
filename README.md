@@ -39,8 +39,8 @@
 | `CX_PHONE` | 学习通登录手机号 |
 | `CX_PASSWORD` | 学习通登录密码 |
 | `FS_WEBHOOK` | 飞书群自定义机器人 webhook（可选） |
-| `NVIDIA_NIM_API_KEY` | **NIM 直连保底（已配置）**：build.nvidia.com 免费申请的个人 key，答题优先走这条——公共池白天 429 轮不上时它仍可用 |
-| `CHATANYWHERE_API_KEY` | chatanywhere 中转（可选增强）：chatanywhere.tech 注册绑定 GitHub 免费领 key，**每周 5 万点 + 每天 100 请求**（gpt-4o/gpt-5/deepseek），个人额度每日刷新；配好后自动插到 NIM 之后 |
+| `NVIDIA_NIM_API_KEY` | **NIM 纯保底（已配置）**：build.nvidia.com 免费申请的个人 key。**额度保护**：排在答题链最尾（公共池活着时不消耗）、轻量模型（inkling-2-mini）、每日上限 50 次（`NIM_DAILY_LIMIT` 可调）、同题答案缓存零重查 |
+| `CHATANYWHERE_API_KEY` | chatanywhere 中转（可选增强）：chatanywhere.tech 注册绑定 GitHub 免费领 key，**每周 5 万点 + 每天 100 请求**（gpt-4o/gpt-5/deepseek），个人额度每日刷新；配好后自动排到 OVH 之后、NIM 之前 |
 
 ## 运行
 
@@ -66,11 +66,14 @@
 - **通知规则**：完全刷完一整门课才推飞书卡片；没完成不发、已记账不重复发；
   程序异常才报 ⚠️
 - **AI 答题四层防线**（逐条 failover，全败则跳题不丢进度）：
-  **NIM 直连**（个人 key 最可靠，公共池 429 时的答题保底）→
-  chatanywhere 中转（可选，配 Secret 即自动启用）→ dsh 网关多车道
-  （deepseek/iceman/glm/mimo 等约 10 条，OpenCode 车道白天额度波动、
-  EAC/Kilo 车道独立额度）→ **OVHcloud 匿名免费端点 ×6**
-  （免 key 免注册直连，每模型独立限速 2 RPM/IP，网关全挂时的终极兜底）
+  dsh 网关多车道（deepseek/iceman/glm/mimo 等约 10 条，OpenCode 车道
+  白天额度波动、EAC/Kilo 车道独立额度）→ **OVHcloud 匿名免费端点 ×6**
+  （免 key 免注册直连，每模型独立限速 2 RPM/IP）→ chatanywhere 中转
+  （可选，配 Secret 即自动启用）→ **NIM 直连纯保底**
+  （公共池全挂时才消耗个人额度，配额/缓存/熔断三重保护）
+- **AI 额度保护三件套**（个人 key 省着用）：答案缓存（同题跨班零消耗，
+  随账本持久化）+ 个人端点日配额（NIM 50 次/天、CA 90 次/天，跨班记账
+  次日自动清零）+ 熔断（死车道连续 3 败冷冻 10 分钟，failover 不空转）
 
 ## 触发路线（双线保底）
 
