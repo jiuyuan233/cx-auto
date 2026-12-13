@@ -1,16 +1,21 @@
-"""dsh 网关端点表展开：把网关 /v1/models 清单里的免费模型逐条展开为
-AI_ENDPOINTS 端点（base|key|model），ai_answer 逐条 failover。
+"""AI 答题端点表组装：个人 key 直连 + dsh 网关多车道 + OVH 匿名兜底。
 
-设计依据（2026-12-11 本地实测 9/10 模型出话）：
-- OpenCode 渠道模型（deepseek/glm/mimo/nemotron 等）共享匿名额度，
-  白天易耗尽（HTTP429「Free usage limit reached」），深夜有额度——波动无常
-- EAC/Kilo 渠道动态模型（iceman/jev/seaglass/subq/hy4/flint/kilo-auto 等）
-  额度独立——OpenCode 全挂时这些站仍可用
-- 排除实测有地区限制的 jev-1.13-free（本地华为云 IP 被拒）
-- 偏好模型排前；FCC 主路段（AI_ENDPOINTS 已有内容）保持在前
+端点表（AI_ENDPOINTS，base|key|model 分号分隔，顺序即优先级）：
+  ① NVIDIA NIM 直连（env NVIDIA_NIM_API_KEY，个人 key 最可靠——
+     公共池白天 429 轮不上时答题的真正保底，2026-12-13 实测出话）
+  ② chatanywhere 中转（env CHATANYWHERE_API_KEY，GitHub 绑定领 key，
+     每周 5 万点 + 100 请求/天，个人额度每日刷新）
+  ③ dsh 网关免费车道（/v1/models 展开约 10 条，多渠道 failover）
+  ④ OVHcloud 匿名免 key（2 RPM/IP/模型，终极兜底）
+
+设计依据（实测）：
+- OpenCode 渠道（dsh）共享匿名额度，白天 429 深夜恢复——波动无常
+- EAC/Kilo 渠道（iceman/kilo-auto 等）额度独立
+- 排除地区受限的 jev-1.13-free；热门 OVH 模型共享 IP 易被邻居打爆
 
 用法：python3 scripts/expand_endpoints.py <models.json 路径>
-env：DSH_KEY（网关 forwardKey）、AI_ENDPOINTS（已有端点表，可为空）
+env：DSH_KEY / NVIDIA_NIM_API_KEY / CHATANYWHERE_API_KEY /
+     AI_ENDPOINTS（已有端点表，可为空）
 输出：AI_ENDPOINTS=... （追加到 GITHUB_ENV 的行）
 """
 import json
@@ -33,6 +38,12 @@ PREF = [
     "muse-ember-1.1-free",
 ]
 EXCLUDE = {"jev-1.13-free"}       # 地区限制（本地实测 403）
+
+# 个人 key 直连段（未配对应 Secret 时自动跳过该段）
+NIM_BASE = "https://integrate.api.nvidia.com/v1"
+NIM_MODEL = "nvidia/nemotron-3-ultra-550b-a55b"   # 2026-12-13 实测出话
+CA_BASE = "https://api.chatanywhere.tech"         # 国内中转，延时低
+CA_MODEL = "gpt-4o-mini"          # 免费档计点最省，答题够用
 
 # OVHcloud AI Endpoints 匿名免费端点：免 key 免注册直连（2026-12-12 实测
 # 出话）。限速按模型独立（2 RPM/IP/模型），多模型轮换合计 ≈8-10 RPM——
@@ -65,14 +76,24 @@ def main() -> None:
     if not ordered:
         ordered = [FALLBACK_MODEL]
     base = "http://127.0.0.1:18900/v1"
-    eps = [f"{base}|{key}|{m}" for m in ordered]
+    # 个人 key 直连段（最可靠，公共池 429 轮不上时的真正保底）
+    personal = []
+    nim_key = os.environ.get("NVIDIA_NIM_API_KEY", "")
+    if nim_key:
+        personal.append(f"{NIM_BASE}|{nim_key}|{NIM_MODEL}")
+    ca_key = os.environ.get("CHATANYWHERE_API_KEY", "")
+    if ca_key:
+        personal.append(f"{CA_BASE}|{ca_key}|{CA_MODEL}")
+    dsh_eps = [f"{base}|{key}|{m}" for m in ordered]
     # 追加 OVH 匿名端点（key 空 = 无 Authorization 头，ai_endpoints 已支持）
-    eps += [f"{OVH_BASE}||{m}" for m in OVH_MODELS]
+    ovh_eps = [f"{OVH_BASE}||{m}" for m in OVH_MODELS]
+    eps = personal + dsh_eps + ovh_eps
     prev = os.environ.get("AI_ENDPOINTS", "")
     full = (prev + ";" if prev else "") + ";".join(eps)
     print(f"AI_ENDPOINTS={full}")
-    print(f"# expand_endpoints: dsh 端点 {len(eps) - len(OVH_MODELS)} 条 + "
-          f"OVH 匿名 {len(OVH_MODELS)} 条，总端点 {full.count(chr(59)) + 1} 条",
+    print(f"# expand_endpoints: 个人直连 {len(personal)} 条 + "
+          f"dsh 车道 {len(dsh_eps)} 条 + OVH 匿名 {len(ovh_eps)} 条，"
+          f"总端点 {full.count(chr(59)) + 1} 条",
           file=sys.stderr)
 
 

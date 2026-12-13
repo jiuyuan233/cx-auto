@@ -39,7 +39,8 @@
 | `CX_PHONE` | 学习通登录手机号 |
 | `CX_PASSWORD` | 学习通登录密码 |
 | `FS_WEBHOOK` | 飞书群自定义机器人 webhook（可选） |
-| `NVIDIA_NIM_API_KEY` | FCC 主路 AI 的 NVIDIA NIM key（可选；到 build.nvidia.com 免费申请。未配置时 FCC 整体跳过，答题由 dsh 兜底网关承担） |
+| `NVIDIA_NIM_API_KEY` | **NIM 直连保底（已配置）**：build.nvidia.com 免费申请的个人 key，答题优先走这条——公共池白天 429 轮不上时它仍可用 |
+| `CHATANYWHERE_API_KEY` | chatanywhere 中转（可选增强）：chatanywhere.tech 注册绑定 GitHub 免费领 key，**每周 5 万点 + 每天 100 请求**（gpt-4o/gpt-5/deepseek），个人额度每日刷新；配好后自动插到 NIM 之后 |
 
 ## 运行
 
@@ -65,7 +66,8 @@
 - **通知规则**：完全刷完一整门课才推飞书卡片；没完成不发、已记账不重复发；
   程序异常才报 ⚠️
 - **AI 答题四层防线**（逐条 failover，全败则跳题不丢进度）：
-  FCC 主路（配 `NVIDIA_NIM_API_KEY` 才启用）→ dsh 网关多车道
+  **NIM 直连**（个人 key 最可靠，公共池 429 时的答题保底）→
+  chatanywhere 中转（可选，配 Secret 即自动启用）→ dsh 网关多车道
   （deepseek/iceman/glm/mimo 等约 10 条，OpenCode 车道白天额度波动、
   EAC/Kilo 车道独立额度）→ **OVHcloud 匿名免费端点 ×6**
   （免 key 免注册直连，每模型独立限速 2 RPM/IP，网关全挂时的终极兜底）

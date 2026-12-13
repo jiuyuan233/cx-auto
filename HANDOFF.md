@@ -42,7 +42,7 @@ scheduler.gate（唯一防重复门，scripts/scheduler.py）
 cx_watcher.main（scripts/cx_watcher.py，刷课引擎）
   登录 → pick_courses（45min 冷却 + 错误优先 + 最久未试）
   逐课：视频挂机到 ended → 测验 ai_answer → 记账
-  AI：AI_ENDPOINTS 端点表逐条 failover（FCC 主路→dsh 多车道）
+  AI：AI_ENDPOINTS 端点表逐条 failover（NIM 直连→chatanywhere→dsh 多车道→OVH）
         │
         ▼
 收尾（workflow 常驻步骤，if: always()）
@@ -64,7 +64,7 @@ cx_watcher.main（scripts/cx_watcher.py，刷课引擎）
 | `scripts/notify_feishu.js` | 飞书卡片推送 | http/https 均支持（本次修复）；卡片失败退回纯文本 |
 | `scripts/update_dsh_vendor.sh` | dsh 网关升级通道 | 内置 Push-Protection 凭据清洗（见 §8） |
 | `vendor/dsh-gateway/` | dsh 网关固化副本 | 锁 efa54c24；班次现场 `npm install`；node_modules 已 gitignore |
-| `.github/workflows/cx-watch.yml` | 唯一 workflow | 9 步骤；FCC 步骤 `if: env.NVIDIA_NIM_API_KEY != ''` 未配自动跳过 |
+| `.github/workflows/cx-watch.yml` | 唯一 workflow | 7 步骤；FCC 已移除（NIM 直连替代，2026-12-13） |
 | `data/runtime.json` | 账本（唯一状态） | 结构：last_tick + 5 个 dict |
 | `data/status.json` | 看板数据源 | cx_watcher 班末落盘 |
 
@@ -86,14 +86,18 @@ cx_watcher.main（scripts/cx_watcher.py，刷课引擎）
 | AI 端点表逐条 failover（约 10 条） | OpenCode 渠道免费额度全网共享，白天必 429；EAC/Kilo（iceman/kilo-auto 等）额度独立——实测 9/10 模型出话 |
 | 网关模型名**从清单动态选取** | 硬编码模型名吃过 404 大亏（gpt-4o-mini 不在 dsh 清单里，答题全败一周才确诊） |
 | Bun 预装 + `OUR_FREE_MODEL_BUN` | deepseek 等走 OpenCode 车道需本机 Bun 推理，未装 502 |
-| FCC 保留但默认关闭 | NIM key 配置即启用（`NVIDIA_NIM_API_KEY` Secret）；无 key 时 dsh 多车道已够用 |
+| NIM 直连为答题首站 | 个人 key 最可靠（2026-12-13 实测出话，Secret 已配置）；公共池白天 429 轮不上，个人 key 才是真正保底。FCC 路由已移除：同为路由 NIM，直连少一层故障点且每班省装依赖 1-2 分钟 |
 | cron-job.org 保留双线 | GitHub cron 高峰延迟是常态（实测拖 4–15h）；备路分秒不差 |
 
 ## 7. AI 答题链路（细节）
 
 ```
 AI_ENDPOINTS = "base|key|model;base|key|model;..."  （顺序即优先级）
-FCC（127.0.0.1:8082，仅有 NIM key 时）
+NIM 直连（integrate.api.nvidia.com，Secret NVIDIA_NIM_API_KEY 已配置，
+  模型 nvidia/nemotron-3-ultra-550b-a55b——2026-12-13 实测出话 "OK"）
+→ chatanywhere 中转（api.chatanywhere.tech，Secret CHATANYWHERE_API_KEY
+  可选；chatanywhere.tech 绑 GitHub 领 key：每周 5 万点 + 100 请求/天，
+  模型 gpt-4o-mini）
 → dsh deepseek-v4.1-flash-free（OpenCode 车道，深夜有额度白天 429）
 → dsh iceman-free（EAC 车道，独立额度）
 → dsh glm/mimo/nemotron/hy4/seaglass/subq/flint/big-pickle/…
@@ -188,10 +192,16 @@ curl -s http://127.0.0.1:18900/v1/chat/completions -H "Authorization: Bearer $KE
    都在"待下一班实测"状态——看最近一班日志里 `测验完成: 填 X 跳 Y`
    的 X 是否 >0。若仍为 0，grep `AI 端点` 看每个车道的具体失败原因，
    按响应体更新 expand_endpoints.py 的偏好序/排除表。
-4. FCC 主路（`NVIDIA_NIM_API_KEY` Secret）用户未配置——配置后自动启用，
-   模型能力升级为 NIM 优先。
-5. `NVIDIA_NIM_API_KEY` 未配时 workflow 里 FCC 两个步骤自动 skip——
-   不要误判为"步骤丢失"。
+4. **chatanywhere 增强未启用**：用户注册 chatanywhere.tech 绑定 GitHub
+   领 key 后，把 key 配进 Secret `CHATANYWHERE_API_KEY`（网页手动添加，
+   或参考本会话 pynacl sealed-box 写 Secret 的流程）即自动插入端点表
+   NIM 之后；不配也不影响现有链路。
+5. **NVIDIA NIM key 已配进 Secret（2026-12-13）且在对话中暴露过**——
+   若发现额度被陌生人消耗，到 build.nvidia.com 撤销重发并更新 Secret。
+6. **wool-gathering 侦察结论**（2026-12-13）：仓库内 AI 车的中转站
+   （KeyVia/纯血/DaShanAI）均为充值优惠型（送 ¥10 需充值转化），无
+   "每日免费刷新"，不适合无人值守日刷；其中可用型只有 chatanywhere
+   模式（个人每日额度）——已按此接入。
 
 ## 12. 会话历史关键节点（供追溯）
 
@@ -202,5 +212,7 @@ curl -s http://127.0.0.1:18900/v1/chat/completions -H "Authorization: Bearer $KE
 - 2026-12-11 确诊 OpenCode 车道需 Bun → 预装；实测 chat 出话 'OK'
 - 2026-12-11 确诊 OpenCode 白天 429 → 端点表多车道 failover
 - 2026-12-12 dsh 固化 vendor + Push-Protection 清洗；本文档 + 全量功能验证
+- 2026-12-13 NIM 直连替代 FCC（key 实测出话、Secret 已配）；接入
+  chatanywhere 可选增强；OVH 匿名兜底；wool-gathering 侦察结论入档
 
 （git log 的 commit message 与本节一一对应，细节以 commit 为准。）

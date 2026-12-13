@@ -8,14 +8,20 @@ name: cx-watch
 #   防重复唯一门 = scheduler.gate（班次启动读账本 data/runtime.json）：
 #     距上一班 <345 分钟空转秒退；夜间 21:00-08:15 硬门；
 #     force=true 手动补班绕过间隔门。
-#   AI 答题双站互补（AI_ENDPOINTS 顺序即优先级，ai_answer 逐站 failover）：
-#     主路 free-claude-code（127.0.0.1:8082，路由 NVIDIA NIM 免费 Provider；
-#          key 在 Secret NVIDIA_NIM_API_KEY，未配置时本站自动跳过）
-#     兜底 dsh-our-free-model（127.0.0.1:18900，key 每次启动自动生成）
-#   workflow 本身不含业务逻辑：装依赖 → 起双网关 → 刷课 → 落账入仓 → 通知
+#   AI 答题四层链（AI_ENDPOINTS 顺序即优先级，ai_answer 逐条 failover，
+#   组装见 scripts/expand_endpoints.py）：
+#     ① NIM 直连（Secret NVIDIA_NIM_API_KEY，个人 key 最可靠——
+#        公共池白天 429 轮不上时的答题保底）
+#     ② chatanywhere 中转（Secret CHATANYWHERE_API_KEY，GitHub 绑定
+#        chatanywhere.tech 领 key：每周 5 万点 + 100 请求/天，可选）
+#     ③ dsh 网关多车道（vendor 固化副本，约 10 条免费模型）
+#     ④ OVHcloud 匿名免 key（2 RPM/IP/模型，终极兜底）
+#     FCC 路由已移除：NIM 直连少一层网关故障点，每班省装依赖 1-2 分钟
+#   workflow 本身不含业务逻辑：装依赖 → 起网关 → 刷课 → 落账入仓 → 通知
 
 env:
   NVIDIA_NIM_API_KEY: ${{ secrets.NVIDIA_NIM_API_KEY }}
+  CHATANYWHERE_API_KEY: ${{ secrets.CHATANYWHERE_API_KEY }}
 
 on:
   workflow_dispatch:
@@ -43,35 +49,6 @@ jobs:
     timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
-
-      # FCC 锁 python==3.14.10：先装独立解释器，之后 setup 3.12 覆盖 PATH
-      # 供刷课使用；未配 NIM key 时以下两个 FCC 步骤整体跳过
-      - uses: actions/setup-python@v5
-        if: env.NVIDIA_NIM_API_KEY != ''
-        with:
-          python-version: "3.14.10"
-
-      - name: 装 FCC 主路 AI（free-claude-code → NVIDIA NIM 免费 Provider）
-        if: env.NVIDIA_NIM_API_KEY != ''
-        run: |
-          # 独立 venv，与刷课的 3.12 环境完全隔离
-          python -m venv /tmp/fcc-venv
-          /tmp/fcc-venv/bin/pip install -q free-claude-code || \
-            /tmp/fcc-venv/bin/pip install -q "free-claude-code @ git+https://github.com/Alishahryar1/free-claude-code.git"
-          # 凭据走 pydantic-settings 环境变量注入（fcc-server 子进程继承）
-          export NVIDIA_NIM_API_KEY
-          export MODEL=nvidia_nim/nvidia/nemotron-3-ultra-550b-a55b
-          mkdir -p ~/.fcc
-          printf 'NVIDIA_NIM_API_KEY=%s\nMODEL=%s\n' "$NVIDIA_NIM_API_KEY" "$MODEL" > ~/.fcc/.env
-          (/tmp/fcc-venv/bin/fcc-server > /tmp/fcc.log 2>&1 &)
-          sleep 15
-          if curl -s -m 8 http://127.0.0.1:8082/v1/models > /dev/null; then
-            echo "FCC 主路就绪"
-            echo "AI_ENDPOINTS=http://127.0.0.1:8082/v1||$MODEL" >> "$GITHUB_ENV"
-          else
-            echo "FCC 未就绪（答题由 dsh 兜底）"
-            tail -5 /tmp/fcc.log || true
-          fi
 
       - uses: actions/setup-python@v5
         with:
@@ -107,7 +84,7 @@ jobs:
             # 排除实测有地区限制的 jev-1.13-free；清单拉取失败回退已验证模型
             curl -s -m 10 -H "Authorization: Bearer $KEY" http://127.0.0.1:18900/v1/models > /tmp/ai-gw-models.json
             DSH_KEY="$KEY" python3 scripts/expand_endpoints.py /tmp/ai-gw-models.json >> "$GITHUB_ENV"
-            echo "dsh 端点表已展开（清单模型逐条 failover，FCC 主路在前）"
+            echo "AI 端点表已组装：个人直连(NIM/CA 若配)→dsh 车道→OVH 匿名"
           else
             echo "dsh 兜底网关 key 生成失败（答题将降级，视频挂机不受影响）"
           fi
