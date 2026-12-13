@@ -341,6 +341,18 @@ AI_ANS_CACHE: dict[str, str] = {}
 AI_CACHE_MAX = 800
 
 
+# 熔断：死车道快速止损，后续题目直达活端点。
+# 失败分级：timeout 型（60s 读超时，上游挂起）1 次即熔断 20 分钟；
+# quota 型（429 共享额度耗尽）连续 3 次熔断 10 分钟（额度恢复窗口短）；
+# 其他型按 quota 同款。无分级时链尾保底（NIM）会被 28 条慢失败车道
+# 永远挡住（每条 60s 超时 = 单题烧 28 分钟才轮到保底）——分级熔断让
+# 第 1 题烧完即熔断、后续题目直达活端点
+AI_FAIL_BREAKS: dict[str, list] = {}      # "base|model" → [连续失败数, 冷冻截止ts]
+AI_BREAK_N = 3
+AI_BREAK_QUOTA_SECS = 600                 # 429 型：3 连败熔断 10 分钟
+AI_BREAK_TIMEOUT_SECS = 1200              # timeout 型：1 次熔断 20 分钟
+
+
 def _ep_id(base: str, model: str) -> str:
     return f"{base}|{model}"
 
@@ -350,19 +362,32 @@ def _ep_frozen(ep: str) -> bool:
     return bool(st and len(st) == 2 and st[1] > time.time())
 
 
-def _ep_fail(ep: str) -> None:
+def _ep_fail(ep: str, kind: str = "other") -> None:
     st = AI_FAIL_BREAKS.get(ep) or [0, 0.0]
     st[0] = int(st[0]) + 1
-    if st[0] >= AI_BREAK_N:
-        AI_FAIL_BREAKS[ep] = [0, time.time() + AI_BREAK_SECS]
+    if kind == "timeout":
+        AI_FAIL_BREAKS[ep] = [0, time.time() + AI_BREAK_TIMEOUT_SECS]
         log(f"  AI 熔断 {ep.split('/v1')[0].split('//')[-1]}×{ep.split('|')[-1]} "
-            f"10 分钟（连续 {AI_BREAK_N} 次失败）")
+            f"20 分钟（读超时 1 次即熔断）")
+    elif st[0] >= AI_BREAK_N:
+        AI_FAIL_BREAKS[ep] = [0, time.time() + AI_BREAK_QUOTA_SECS]
+        log(f"  AI 熔断 {ep.split('/v1')[0].split('//')[-1]}×{ep.split('|')[-1]} "
+            f"10 分钟（连续 {AI_BREAK_N} 次 {kind} 型失败）")
     else:
         AI_FAIL_BREAKS[ep] = st
 
 
 def _ep_ok(ep: str) -> None:
     AI_FAIL_BREAKS.pop(ep, None)
+
+
+def _classify_fail(r, e: Exception) -> str:
+    """失败分级：timeout / quota(429) / other。"""
+    if r is not None and getattr(r, "status_code", 0) == 429:
+        return "quota"
+    if "timed out" in str(e).lower() or "timeout" in str(e).lower():
+        return "timeout"
+    return "other"
 
 
 def _personal_allow(base: str, now: datetime) -> bool:
@@ -413,7 +438,13 @@ def ai_answer(question: str, options: list[str], kind: str = "choice") -> str | 
         prompt = (f"用 2-3 句话简短回答以下简答题，内容通顺合理即可，"
                   f"不要输出字母选项。\n题目：{question}")
     now = datetime.now(CST)
-    for idx, (base, key, model) in enumerate(ai_endpoints(), 1):
+    # 活端点优先：熔断冷冻中的端点排到末尾再试（每 20 分钟解冻重探一次）
+    # ——白天公共池全挂时，首题熔断完毕，后续题目直达 NIM 保底
+    eps = ai_endpoints()
+    live = [e for e in eps if not _ep_frozen(_ep_id(e[0], e[2]))]
+    frozen = [e for e in eps if _ep_frozen(_ep_id(e[0], e[2]))]
+    ordered_eps = live + frozen
+    for idx, (base, key, model) in enumerate(ordered_eps, 1):
         ep = _ep_id(base, model)
         if _ep_frozen(ep):
             continue
@@ -423,7 +454,7 @@ def ai_answer(question: str, options: list[str], kind: str = "choice") -> str | 
         r = None
         try:
             headers = {"Authorization": f"Bearer {key}"} if key else {}
-            r = requests.post(f"{base}/chat/completions", timeout=60, json={
+            r = requests.post(f"{base}/chat/completions", timeout=25, json={
                 "model": model,
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": 0,
@@ -452,10 +483,10 @@ def ai_answer(question: str, options: list[str], kind: str = "choice") -> str | 
                 while len(AI_ANS_CACHE) > AI_CACHE_MAX:
                     AI_ANS_CACHE.pop(next(iter(AI_ANS_CACHE)))
                 return text
-            _ep_fail(ep)
+            _ep_fail(ep, _classify_fail(r, Exception("")))
             log(f"  AI 端点{idx} 空响应")
         except Exception as e:
-            _ep_fail(ep)
+            _ep_fail(ep, _classify_fail(r, e))
             resp = ""
             try:
                 resp = (r.text or "").replace("\n", " ")[:120]
