@@ -14,7 +14,7 @@
 
 答题选择器（依据 ocs.user.js）：
 - 题干 .Zy_TItle .clearfix / .firstUlList / .secondUlList
-- 选项 ul li .after / ul li label:not(.before)；题型 input[id^="answertype"]
+- 选项可点击元素为 ul li 本地实证（label 超时）；题型 input[id^="answertype"]
 - 题型映射：0=单选 1=多选 3=判断，[2,4..10]=填空
 - 弹题 .ans-videoquiz-opt label
 """
@@ -543,8 +543,10 @@ def solve_quiz(page: Page, frame: Frame) -> str:
                 lis = q.locator("ul li")
                 for p in picks:
                     if p < lis.count():
-                        label = lis.nth(p).locator("label:not(.before)").first
-                        label.click(timeout=4000)
+                        # 本地实证 2026-12-07：点击 li 本身可选中（li 内
+                        # label 有 before 修饰层，直接点 label 超时）
+                        li = lis.nth(p)
+                        li.click(timeout=4000)
                         page.wait_for_timeout(300)
                 filled += 1
             elif kind == "completion":
@@ -586,27 +588,50 @@ def solve_quiz(page: Page, frame: Frame) -> str:
         except Exception as e:
             log(f"  填写失败: {str(e)[:60]}")
             skipped += 1
-    # 提交（保守：按钮存在才点，确认弹窗跟随）
+    # 提交（本地实证 2026-12-07：提交按钮 = work/doHomeWorkNew frame 的
+    # a.btnSubmit（onclick=btnBlueSubmit）；点击后弹「提示」对话框
+    # （.popDiv .popBottom），按钮为「提交」（蓝色 btnBlue）与「取消」
+    # ——没有「确定」按钮，旧 text=/^提交|确定/ 两段式找不到弹窗按钮）
     submitted = False
     for f in page.frames:
         try:
-            btn = f.locator("text=/^提交/").first
+            btn = f.locator("a.btnSubmit:visible").first
             if btn.count():
-                btn.click(timeout=3000)
-                page.wait_for_timeout(2000)
+                btn.click(timeout=4000)
+                page.wait_for_timeout(2500)
+                # 弹窗确认：popBottom 里的「提交」（避开 work frame 同文本
+                # 的提交按钮，用可见+短文本过滤）
                 for f2 in page.frames:
                     try:
-                        ok = f2.locator("text=/^确定/").first
-                        if ok.count():
-                            ok.click(timeout=2000)
-                            submitted = True
-                            break
+                        ok = f2.locator(
+                            ".popBottom a:visible, .popDiv a.btnBlue:visible"
+                        ).first
+                        if ok.count() and ok.is_visible():
+                            txt = ok.inner_text().strip()
+                            if txt == "提交":
+                                ok.click(timeout=3000)
+                                submitted = True
+                                print(f"  弹窗确认已点（{txt}）")
+                                break
                     except Exception:
                         continue
+                # 兜底：可见短文本「提交」（弹窗容器内优先）
+                if not submitted:
+                    for f2 in page.frames:
+                        try:
+                            cand = f2.locator("a:visible").filter(
+                                has_text=re.compile(r"^提交$")).first
+                            if cand.count() and cand.is_visible():
+                                cand.click(timeout=3000)
+                                submitted = True
+                                print(f"  弹窗提交兜底已点 frame")
+                                break
+                        except Exception:
+                            continue
                 break
         except Exception:
             continue
-    state = "已提交" if submitted else "已填写未提交（无提交按钮）"
+    state = "已提交" if submitted else "已填写未提交（未找到可点的提交按钮）"
     log(f"  测验完成: 填 {filled} 跳 {skipped}，{state}")
     return f"填{filled}/跳{skipped}/{state}"
 
