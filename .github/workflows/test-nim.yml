@@ -14,24 +14,13 @@ jobs:
           curl -s -m 45 https://integrate.api.nvidia.com/v1/chat/completions \
             -H "Authorization: Bearer $NIM_KEY" -H 'Content-Type: application/json' \
             -d '{"model":"thinkingmachines/inkling-2-mini","messages":[{"role":"user","content":"回答以下题目。只输出答案字母。\n题目：下列哪个是中国的首都？\nA. 上海\nB. 北京\nC. 广州"}],"max_tokens":500,"temperature":0}' > /tmp/nim.json
-          python3 -c "
-import json
-d=json.load(open('/tmp/nim.json'))
-m=d.get('choices',[{}])[0].get('message',{})
-c=(m.get('content') or '').strip()
-r=(m.get('reasoning_content') or '').strip()
-print('NIM content:', repr(c) or '(空)')
-print('NIM reasoning 尾行:', repr(r.splitlines()[-1] if r else '(无)'))
-print('NIM usage:', d.get('usage'))"
+          PARSER='import json,sys; d=json.load(open(sys.argv[1])); m=d.get("choices",[{}])[0].get("message",{}); c=(m.get("content") or "").strip(); r=(m.get("reasoning_content") or "").strip(); tail=r.splitlines()[-1] if r else ""; print("content:", repr(c) or "(空)"); print("reasoning尾行兜底:", repr(tail[:60]))'
+          python3 -c "$PARSER" /tmp/nim.json
           echo "===== 测试 2：OVH 匿名（Llama-70B 中文单选）====="
           curl -s -m 45 https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions \
             -H 'Content-Type: application/json' \
             -d '{"model":"Meta-Llama-3_3-70B-Instruct","messages":[{"role":"user","content":"回答以下题目。只输出答案字母。\n题目：下列哪个是中国的首都？\nA. 上海\nB. 北京\nC. 广州"}],"max_tokens":30,"temperature":0}' > /tmp/ovh.json
-          python3 -c "
-import json
-d=json.load(open('/tmp/ovh.json'))
-m=d.get('choices',[{}])[0].get('message',{})
-print('OVH content:', repr((m.get('content') or '')[:50]))
-if 'error' in d: print('OVH error:', str(d['error'])[:120])"
+          PARSER2='import json,sys; d=json.load(open(sys.argv[1])); m=d.get("choices",[{}])[0].get("message",{}); print("content:", repr((m.get("content") or "")[:50])) if "choices" in d else print("error:", str(d.get("error"))[:120])'
+          python3 -c "$PARSER2" /tmp/ovh.json
           echo "===== 结论 ====="
           echo "若以上任一端点正确回答 B，则 Actions 环境该通道可用"
