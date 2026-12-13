@@ -1,7 +1,7 @@
 {
- "updated_at": "2026-12-12 14:48",
- "videos": 56,
- "quizzes": 45,
+ "updated_at": "2026-12-13 08:48",
+ "videos": 47,
+ "quizzes": 32,
  "finished": 1,
  "courses": [
   {
@@ -96,9 +96,9 @@
   },
   {
    "course": "大学生心理健康教育（智慧课程）",
-   "videos": 51,
-   "quizzes": 36,
-   "left": 218,
+   "videos": 45,
+   "quizzes": 32,
+   "left": 220,
    "done_pt": 40,
    "total_pt": 257,
    "err": "",
@@ -106,23 +106,21 @@
   },
   {
    "course": "新世纪大学英语综合教程(一)",
-   "videos": 2,
-   "quizzes": 8,
+   "videos": 0,
+   "quizzes": 0,
    "left": 20,
    "done_pt": 14,
    "total_pt": 57,
-   "err": "",
-   "key": "201780805156400069"
+   "err": ""
   },
   {
    "course": "新世纪大学英语综合教程(一)",
-   "videos": 1,
-   "quizzes": 1,
+   "videos": 0,
+   "quizzes": 0,
    "left": 24,
    "done_pt": 13,
    "total_pt": 57,
-   "err": "",
-   "key": "201780805156290484"
+   "err": ""
   },
   {
    "course": "高等数学A",
@@ -131,8 +129,7 @@
    "left": 81,
    "done_pt": 1,
    "total_pt": 214,
-   "err": "",
-   "key": "219232606153566712"
+   "err": ""
   },
   {
    "course": "军事理论课教学",
@@ -141,7 +138,8 @@
    "left": 0,
    "done_pt": 0,
    "total_pt": 0,
-   "err": ""
+   "err": "",
+   "key": "205372276154422672"
   }
  ]
 }
