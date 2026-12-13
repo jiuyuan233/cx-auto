@@ -1,12 +1,10 @@
-"""AI 答题端点表组装：个人 key 直连 + dsh 网关多车道 + OVH 匿名兜底。
+"""AI 答题端点表组装：dsh 网关多车道 + OVH 匿名兜底 + NIM 个人 key 保底。
 
 端点表（AI_ENDPOINTS，base|key|model 分号分隔，顺序即优先级）：
-  ① NVIDIA NIM 直连（env NVIDIA_NIM_API_KEY，个人 key 最可靠——
-     公共池白天 429 轮不上时答题的真正保底，2026-12-13 实测出话）
-  ② chatanywhere 中转（env CHATANYWHERE_API_KEY，GitHub 绑定领 key，
-     每周 5 万点 + 100 请求/天，个人额度每日刷新）
-  ③ dsh 网关免费车道（/v1/models 展开约 10 条，多渠道 failover）
-  ④ OVHcloud 匿名免 key（2 RPM/IP/模型，终极兜底）
+  ① dsh 网关免费车道（/v1/models 展开约 10 条，多渠道 failover）
+  ② OVHcloud 匿名免 key（2 RPM/IP/模型，终极兜底）
+  ③ NIM 直连保底（env NVIDIA_NIM_API_KEY，个人 key，2026-12-13 实测
+     连续 15 次调用零限速——用户确认 NVIDIA 此量级可一直免费）
 
 设计依据（实测）：
 - OpenCode 渠道（dsh）共享匿名额度，白天 429 深夜恢复——波动无常
@@ -14,8 +12,7 @@
 - 排除地区受限的 jev-1.13-free；热门 OVH 模型共享 IP 易被邻居打爆
 
 用法：python3 scripts/expand_endpoints.py <models.json 路径>
-env：DSH_KEY / NVIDIA_NIM_API_KEY / CHATANYWHERE_API_KEY /
-     AI_ENDPOINTS（已有端点表，可为空）
+env：DSH_KEY / NVIDIA_NIM_API_KEY / AI_ENDPOINTS（已有端点表，可为空）
 输出：AI_ENDPOINTS=... （追加到 GITHUB_ENV 的行）
 """
 import json
@@ -39,13 +36,11 @@ PREF = [
 ]
 EXCLUDE = {"jev-1.13-free"}       # 地区限制（本地实测 403）
 
-# 个人 key 直连段（纯保底，排链尾；未配对应 Secret 时自动跳过该段）
+# 个人 key 保底段（未配 NVIDIA_NIM_API_KEY 时自动跳过该段）
 NIM_BASE = "https://integrate.api.nvidia.com/v1"
 NIM_MODEL = "thinkingmachines/inkling-2-mini"   # 轻量直答款：
-# 2026-12-13 实测 content 直出「北京」（非 reasoning 型，无需思考耗额）
-# ——credit 消耗低于 ultra-550b，答题够用且额度更省
-CA_BASE = "https://api.chatanywhere.tech"         # 国内中转，延时低
-CA_MODEL = "gpt-4o-mini"          # 免费档计点最省，答题够用
+# 2026-12-13 实测 content 直答「北京」（非 reasoning 型，无需思考耗额）、
+# 连续 15 次调用零限速——答题够用且此量级一直免费
 
 # OVHcloud AI Endpoints 匿名免费端点：免 key 免注册直连（2026-12-12 实测
 # 出话）。限速按模型独立（2 RPM/IP/模型），多模型轮换合计 ≈8-10 RPM——
@@ -78,13 +73,9 @@ def main() -> None:
     if not ordered:
         ordered = [FALLBACK_MODEL]
     base = "http://127.0.0.1:18900/v1"
-    # 个人 key 直连段（纯保底，排链尾）：公共池（dsh→OVH）活着时不消耗
-    # 个人额度；ai_answer 的熔断机制让前序死车道快速跳过直达保底；
-    # NIM/CA 受日配额保护（cx_watcher.AI_PERSONAL_QUOTA）
+    # 个人 key 保底段（排链尾：公共池活着时不消耗；熔断机制让前序
+    # 死车道快速跳过直达保底；NIM 受日配额保险丝保护防失控）
     personal = []
-    ca_key = os.environ.get("CHATANYWHERE_API_KEY", "")
-    if ca_key:
-        personal.append(f"{CA_BASE}|{ca_key}|{CA_MODEL}")
     nim_key = os.environ.get("NVIDIA_NIM_API_KEY", "")
     if nim_key:
         personal.append(f"{NIM_BASE}|{nim_key}|{NIM_MODEL}")

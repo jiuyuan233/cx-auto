@@ -10,18 +10,15 @@ name: cx-watch
 #     force=true 手动补班绕过间隔门。
 #   AI 答题四层链（AI_ENDPOINTS 顺序即优先级，ai_answer 逐条 failover，
 #   组装见 scripts/expand_endpoints.py）：
-#     ① NIM 直连（Secret NVIDIA_NIM_API_KEY，个人 key 最可靠——
-#        公共池白天 429 轮不上时的答题保底）
-#     ② chatanywhere 中转（Secret CHATANYWHERE_API_KEY，GitHub 绑定
-#        chatanywhere.tech 领 key：每周 5 万点 + 100 请求/天，可选）
-#     ③ dsh 网关多车道（vendor 固化副本，约 10 条免费模型）
-#     ④ OVHcloud 匿名免 key（2 RPM/IP/模型，终极兜底）
-#     FCC 路由已移除：NIM 直连少一层网关故障点，每班省装依赖 1-2 分钟
+#     ① dsh 网关多车道（vendor 固化副本，约 10 条免费模型）
+#     ② OVHcloud 匿名免 key（2 RPM/IP/模型，终极兜底）
+#     ③ NIM 直连保底（Secret NVIDIA_NIM_API_KEY，个人 key——实测连续
+#        15 次调用零限速，此量级一直免费；日配额 200 仅作失控保险丝）
+#     chatanywhere 中转已按用户要求移除（2026-12-13）
 #   workflow 本身不含业务逻辑：装依赖 → 起网关 → 刷课 → 落账入仓 → 通知
 
 env:
   NVIDIA_NIM_API_KEY: ${{ secrets.NVIDIA_NIM_API_KEY }}
-  CHATANYWHERE_API_KEY: ${{ secrets.CHATANYWHERE_API_KEY }}
 
 on:
   workflow_dispatch:

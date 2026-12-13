@@ -42,7 +42,8 @@ scheduler.gate（唯一防重复门，scripts/scheduler.py）
 cx_watcher.main（scripts/cx_watcher.py，刷课引擎）
   登录 → pick_courses（45min 冷却 + 错误优先 + 最久未试）
   逐课：视频挂机到 ended → 测验 ai_answer → 记账
-  AI：AI_ENDPOINTS 端点表逐条 failover（NIM 直连→chatanywhere→dsh 多车道→OVH）
+  AI：AI_ENDPOINTS 端点表逐条 failover（dsh 多车道→OVH→NIM 保底；
+  chatanywhere 已按用户要求移除）
         │
         ▼
 收尾（workflow 常驻步骤，if: always()）
@@ -100,12 +101,14 @@ dsh deepseek-v4.1-flash-free（OpenCode 车道，深夜有额度白天 429）
 → OVHcloud 匿名直连 ×6（**免 key 免注册**，2 RPM/IP/模型独立限速：
   Qwen3.6/Qwen3.8/qwen3.6-35b/Qwen3.5-9B/gpt-oss-20b/Llama-70B——
   Actions 独享 IP 上限速宽松）
-→ chatanywhere 中转（api.chatanywhere.tech，Secret CHATANYWHERE_API_KEY
-  可选；每周 5 万点 + 100 请求/天，模型 gpt-4o-mini）
 → NIM 直连纯保底（integrate.api.nvidia.com，Secret NVIDIA_NIM_API_KEY
   已配置；模型 thinkingmachines/inkling-2-mini——content 直答非
   reasoning 型，2026-12-13 实测单选题端到端答 "B" 正确）
 ```
+
+> chatanywhere 中转已按用户要求移除（2026-12-13）：其免费额度需注册
+> 领取，用户不愿引入；Secret CHATANYWHERE_API_KEY 若将来手动配置，
+> expand_endpoints 亦无该通道——需重新接线。
 
 - **额度保护三件套**（用户 2026-12-13 担心免费额度被冲完而设计）：
   ① NIM/CA 排链尾——公共池活着时零消耗；② 个人端点日配额（NIM 50 次/天
@@ -200,10 +203,9 @@ curl -s http://127.0.0.1:18900/v1/chat/completions -H "Authorization: Bearer $KE
    都在"待下一班实测"状态——看最近一班日志里 `测验完成: 填 X 跳 Y`
    的 X 是否 >0。若仍为 0，grep `AI 端点` 看每个车道的具体失败原因，
    按响应体更新 expand_endpoints.py 的偏好序/排除表。
-4. **chatanywhere 增强未启用**：用户注册 chatanywhere.tech 绑定 GitHub
-   领 key 后，把 key 配进 Secret `CHATANYWHERE_API_KEY`（网页手动添加，
-   或参考本会话 pynacl sealed-box 写 Secret 的流程）即自动插入端点表
-   NIM 之后；不配也不影响现有链路。
+4. **chatanywhere 已按用户要求移除**（2026-12-13）——其免费额度需注册
+   领取，用户不愿引入。若将来改变主意：恢复 expand_endpoints.py 的
+   CA 段（见 git 历史 8a3d41c）+ Secret `CHATANYWHERE_API_KEY`。
 5. **NVIDIA NIM key 已配进 Secret（2026-12-13）且在对话中暴露过**——
    若发现额度被陌生人消耗，到 build.nvidia.com 撤销重发并更新 Secret。
    额度模型：日配额 50 次封顶（`NIM_DAILY_LIMIT` 环境变量可调），

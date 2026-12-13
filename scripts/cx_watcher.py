@@ -307,7 +307,7 @@ def watch_video(page: Page, deadline_ts: float,
 def ai_endpoints() -> list[tuple[str, str, str]]:
     """AI 端点列表（顺序即优先级）。AI_ENDPOINTS 格式：base|key|model，
     多端点用 ; 分隔；未设置时回退旧单端点变量 AI_BASE_URL / AI_API_KEY /
-    AI_MODEL。个人 key 端点（NIM/chatanywhere）由 expand_endpoints 排在
+    AI_MODEL。NIM 个人 key 端点由 expand_endpoints 排在
     链尾作保底——公共池（dsh/OVH）活着时不消耗个人额度。"""
     spec = os.environ.get("AI_ENDPOINTS", "")
     eps: list[tuple[str, str, str]] = []
@@ -330,10 +330,9 @@ AI_FAIL_BREAKS: dict[str, list] = {}      # "base|model" → [连续失败数, �
 AI_BREAK_N = 3
 AI_BREAK_SECS = 600
 
-# 个人 key 端点日配额（保底额度省着用）：跨班经账本 nim_usage 持久化
+# 个人 key 端点日配额（保底额度防失控保险丝）：跨班经账本 nim_usage 持久化
 AI_PERSONAL_QUOTA = {
-    "integrate.api.nvidia.com": int(os.environ.get("NIM_DAILY_LIMIT", "50")),
-    "api.chatanywhere.tech": 90,          # 官方 100 请求/天，留 10 余量
+    "integrate.api.nvidia.com": int(os.environ.get("NIM_DAILY_LIMIT", "200")),
 }
 AI_PERSONAL_USAGE = {"date": "", "count": 0}
 
@@ -397,7 +396,7 @@ def ai_answer(question: str, options: list[str], kind: str = "choice") -> str | 
     """返回答案文本；多端点按序 failover，全部失败返回 None。
     kind：choice=选择/判断（带选项）；blank=填空（答案精确、多空用 | 分隔）；
     short=简答（2-3 句）。缓存命中直接返回（同题零消耗）；连续失败端点
-    熔断跳过；个人 key 端点（NIM/chatanywhere）受日配额保护。"""
+    熔断跳过；NIM 个人 key 端点受日配额保险丝保护。"""
     ck = _cache_key(question, options, kind)
     hit = AI_ANS_CACHE.get(ck)
     if hit:
