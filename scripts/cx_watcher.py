@@ -479,6 +479,8 @@ def ai_answer(question: str, options: list[str], kind: str = "choice") -> str | 
             if text:
                 _ep_ok(ep)
                 _personal_charge(base, now)
+                host = base.split("//")[-1].split("/")[0]
+                log(f"  AI 端点{idx} 成功（{host}×{model}）：{text[:24]}")
                 AI_ANS_CACHE[ck] = text
                 while len(AI_ANS_CACHE) > AI_CACHE_MAX:
                     AI_ANS_CACHE.pop(next(iter(AI_ANS_CACHE)))
@@ -581,29 +583,41 @@ def solve_quiz(page: Page, frame: Frame) -> str:
                         page.wait_for_timeout(300)
                 filled += 1
             elif kind == "completion":
+                # 2026-12-14 修复（Run#128 诊断）：隐藏 textarea 的 fill 会
+                # 30 秒超时并中断整题处理，把真正的 UEditor 通道堵死——
+                # 现按可见性选通道、短超时、每通道独立容错
                 filled_now = False
-                # 通道1：textarea（OCS 19536-19538 同款）；多空按 | 拆分依次填
                 tas = q.locator("textarea")
                 n_ta = tas.count()
-                if n_ta == 1:
-                    tas.first.fill(ans[:800])
-                    filled_now = True
-                elif n_ta > 1:
-                    parts = [p.strip() for p in ans.split("|") if p.strip()] or [ans]
-                    for t in range(n_ta):
-                        tas.nth(t).fill((parts[t] if t < len(parts) else parts[-1])[:300])
-                    filled_now = True
-                # 通道2：富文本编辑器 iframe（UEditor，doHomeWorkNew 简答题，
-                # OCS 19539-19541 同款 contentDocument.body.innerHTML）
+                parts = ([p.strip() for p in ans.split("|") if p.strip()]
+                         or [ans])
+                # 通道1：可见 textarea（不可见的 UEditor 数据层直接跳过）
+                for t in range(n_ta):
+                    try:
+                        ta = tas.nth(t)
+                        if not ta.is_visible():
+                            continue
+                        val = parts[t] if t < len(parts) else parts[-1]
+                        ta.fill(val[:800], timeout=2500)
+                        filled_now = True
+                    except Exception:
+                        continue
+                # 通道2：UEditor 富文本 iframe（doHomeWorkNew 简答题主通道，
+                # OCS 19539-19541 同款 contentDocument.body.innerHTML；置入后
+                # 触发 input/change 事件，保存时才能读到内容）
                 ifrs = q.locator("iframe")
                 for k in range(ifrs.count()):
                     try:
                         cf = ifrs.nth(k).element_handle().content_frame()
-                        if cf is not None:
-                            cf.evaluate(
-                                "a => { if (document.body) "
-                                "document.body.innerHTML = a; }", ans[:800])
-                            filled_now = True
+                        if cf is None:
+                            continue
+                        cf.evaluate(
+                            "a => { if (!document.body) return;"
+                            " document.body.innerHTML = a;"
+                            " document.body.dispatchEvent(new Event('input', {bubbles: true}));"
+                            " document.body.dispatchEvent(new Event('change', {bubbles: true}));"
+                            " }", ans[:800])
+                        filled_now = True
                     except Exception:
                         continue
                 if filled_now:
