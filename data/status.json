@@ -1,8 +1,8 @@
 {
- "updated_at": "2026-12-14 08:48",
- "videos": 45,
- "quizzes": 39,
- "finished": 2,
+ "updated_at": "2026-12-14 14:48",
+ "videos": 22,
+ "quizzes": 6,
+ "finished": 1,
  "courses": [
   {
    "course": "大学生职业生涯与发展规划",
@@ -86,19 +86,19 @@
   },
   {
    "course": "大学生心理健康教育（智慧课程）",
-   "videos": 29,
-   "quizzes": 18,
-   "left": 215,
-   "done_pt": 58,
+   "videos": 16,
+   "quizzes": 2,
+   "left": 208,
+   "done_pt": 64,
    "total_pt": 257,
    "err": "",
    "key": "260598171156188851"
   },
   {
    "course": "新世纪大学英语综合教程(一)",
-   "videos": 13,
-   "quizzes": 19,
-   "left": 0,
+   "videos": 4,
+   "quizzes": 4,
+   "left": 13,
    "done_pt": 28,
    "total_pt": 57,
    "err": "",
@@ -106,13 +106,12 @@
   },
   {
    "course": "新世纪大学英语综合教程(一)",
-   "videos": 1,
-   "quizzes": 2,
+   "videos": 0,
+   "quizzes": 0,
    "left": 22,
    "done_pt": 16,
    "total_pt": 57,
-   "err": "",
-   "key": "201780805156290484"
+   "err": ""
   },
   {
    "course": "高等数学A",
@@ -121,8 +120,7 @@
    "left": 81,
    "done_pt": 3,
    "total_pt": 214,
-   "err": "",
-   "key": "219232606153566712"
+   "err": ""
   },
   {
    "course": "军事理论课教学",
@@ -131,8 +129,7 @@
    "left": 0,
    "done_pt": 0,
    "total_pt": 0,
-   "err": "",
-   "key": "205372276154422672"
+   "err": ""
   },
   {
    "course": "军事理论（同济大学版）",
@@ -141,8 +138,7 @@
    "left": 0,
    "done_pt": null,
    "total_pt": null,
-   "err": "",
-   "key": "268008349157042838"
+   "err": ""
   }
  ]
 }
