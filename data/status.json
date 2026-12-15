@@ -1,7 +1,7 @@
 {
- "updated_at": "2026-12-15 14:18",
- "videos": 20,
- "quizzes": 17,
+ "updated_at": "2026-12-15 19:51",
+ "videos": 1,
+ "quizzes": 4,
  "finished": 1,
  "courses": [
   {
@@ -71,18 +71,16 @@
    "left": 0,
    "done_pt": 262,
    "total_pt": 262,
-   "err": "",
-   "key": "268008349157042838"
+   "err": ""
   },
   {
    "course": "建筑环境与能源应用工程虚拟教研室",
-   "videos": 2,
+   "videos": 0,
    "quizzes": 0,
    "left": 0,
    "done_pt": 8,
    "total_pt": 123,
-   "err": "",
-   "key": "219869929157027784"
+   "err": ""
   },
   {
    "course": "思想道德与法治（校级网络课程）",
@@ -91,18 +89,16 @@
    "left": 0,
    "done_pt": 46,
    "total_pt": 46,
-   "err": "",
-   "key": "214014802153270975"
+   "err": ""
   },
   {
    "course": "大学生心理健康教育（智慧课程）",
-   "videos": 7,
-   "quizzes": 2,
-   "left": 192,
-   "done_pt": 79,
+   "videos": 0,
+   "quizzes": 0,
+   "left": 188,
+   "done_pt": 77,
    "total_pt": 257,
-   "err": "",
-   "key": "260598171156188851"
+   "err": ""
   },
   {
    "course": "新世纪大学英语综合教程(一)",
@@ -115,22 +111,22 @@
   },
   {
    "course": "新世纪大学英语综合教程(一)",
-   "videos": 7,
-   "quizzes": 15,
-   "left": 6,
-   "done_pt": 27,
+   "videos": 0,
+   "quizzes": 4,
+   "left": 0,
+   "done_pt": 28,
    "total_pt": 57,
-   "err": "Page.goto: Timeout 60000ms exceeded.\nCall log:\n  - navigating to \"https://mooc2-ans.huuc.edu.cn/mooc2-ans/mycourse/stu?c",
+   "err": "",
    "key": "201780805156290484"
   },
   {
    "course": "高等数学A",
-   "videos": 4,
+   "videos": 1,
    "quizzes": 0,
-   "left": 81,
-   "done_pt": 3,
+   "left": 79,
+   "done_pt": 4,
    "total_pt": 214,
-   "err": "Page.goto: Timeout 60000ms exceeded.\nCall log:\n  - navigating to \"https://mooc2-ans.huuc.edu.cn/mooc2-ans/mycourse/stu?c",
+   "err": "",
    "key": "219232606153566712"
   },
   {
@@ -140,8 +136,7 @@
    "left": 0,
    "done_pt": 0,
    "total_pt": 0,
-   "err": "",
-   "key": "205372276154422672"
+   "err": ""
   }
  ]
 }
