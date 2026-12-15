@@ -1,7 +1,7 @@
 {
- "updated_at": "2026-12-14 14:48",
- "videos": 22,
- "quizzes": 6,
+ "updated_at": "2026-12-15 08:48",
+ "videos": 45,
+ "quizzes": 5,
  "finished": 1,
  "courses": [
   {
@@ -65,6 +65,16 @@
    "key": "268016715157062544"
   },
   {
+   "course": "军事理论（同济大学版）",
+   "videos": 0,
+   "quizzes": 0,
+   "left": 0,
+   "done_pt": 262,
+   "total_pt": 262,
+   "err": "",
+   "key": "268008349157042838"
+  },
+  {
    "course": "建筑环境与能源应用工程虚拟教研室",
    "videos": 2,
    "quizzes": 0,
@@ -86,19 +96,19 @@
   },
   {
    "course": "大学生心理健康教育（智慧课程）",
-   "videos": 16,
-   "quizzes": 2,
-   "left": 208,
-   "done_pt": 64,
+   "videos": 43,
+   "quizzes": 5,
+   "left": 188,
+   "done_pt": 77,
    "total_pt": 257,
    "err": "",
    "key": "260598171156188851"
   },
   {
    "course": "新世纪大学英语综合教程(一)",
-   "videos": 4,
-   "quizzes": 4,
-   "left": 13,
+   "videos": 0,
+   "quizzes": 0,
+   "left": 17,
    "done_pt": 28,
    "total_pt": 57,
    "err": "",
@@ -108,19 +118,21 @@
    "course": "新世纪大学英语综合教程(一)",
    "videos": 0,
    "quizzes": 0,
-   "left": 22,
-   "done_pt": 16,
-   "total_pt": 57,
-   "err": ""
+   "left": 0,
+   "done_pt": null,
+   "total_pt": null,
+   "err": "Page.goto: Timeout 60000ms exceeded.\nCall log:\n  - navigating to \"https://mooc2-ans.huuc.edu.cn/mooc2-ans/mycourse/stu?c",
+   "key": "201780805156290484"
   },
   {
    "course": "高等数学A",
    "videos": 0,
    "quizzes": 0,
-   "left": 81,
-   "done_pt": 3,
-   "total_pt": 214,
-   "err": ""
+   "left": 0,
+   "done_pt": null,
+   "total_pt": null,
+   "err": "Page.goto: Timeout 60000ms exceeded.\nCall log:\n  - navigating to \"https://mooc2-ans.huuc.edu.cn/mooc2-ans/mycourse/stu?c",
+   "key": "219232606153566712"
   },
   {
    "course": "军事理论课教学",
@@ -129,16 +141,8 @@
    "left": 0,
    "done_pt": 0,
    "total_pt": 0,
-   "err": ""
-  },
-  {
-   "course": "军事理论（同济大学版）",
-   "videos": 0,
-   "quizzes": 0,
-   "left": 0,
-   "done_pt": null,
-   "total_pt": null,
-   "err": ""
+   "err": "",
+   "key": "205372276154422672"
   }
  ]
 }
