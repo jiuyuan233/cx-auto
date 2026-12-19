@@ -1,8 +1,8 @@
 {
- "updated_at": "2026-12-19 08:48",
- "videos": 33,
- "quizzes": 11,
- "finished": 3,
+ "updated_at": "2026-12-19 14:14",
+ "videos": 31,
+ "quizzes": 7,
+ "finished": 2,
  "courses": [
   {
    "course": "大学生职业生涯与发展规划",
@@ -78,10 +78,10 @@
    "course": "建筑环境与能源应用工程虚拟教研室",
    "videos": 2,
    "quizzes": 0,
-   "left": 0,
+   "left": 14,
    "done_pt": 96,
    "total_pt": 123,
-   "err": "",
+   "err": "Page.goto: Timeout 60000ms exceeded.\nCall log:\n  - navigating to \"https://mooc2-ans.huuc.edu.cn/mooc2-ans/mycourse/stu?c",
    "key": "219869929157027784"
   },
   {
@@ -96,8 +96,8 @@
   },
   {
    "course": "大学生心理健康教育（智慧课程）",
-   "videos": 27,
-   "quizzes": 2,
+   "videos": 25,
+   "quizzes": 0,
    "left": 162,
    "done_pt": 125,
    "total_pt": 257,
@@ -107,7 +107,7 @@
   {
    "course": "新世纪大学英语综合教程(一)",
    "videos": 0,
-   "quizzes": 2,
+   "quizzes": 1,
    "left": 0,
    "done_pt": 34,
    "total_pt": 57,
@@ -117,7 +117,7 @@
   {
    "course": "新世纪大学英语综合教程(一)",
    "videos": 4,
-   "quizzes": 7,
+   "quizzes": 6,
    "left": 0,
    "done_pt": 31,
    "total_pt": 57,
