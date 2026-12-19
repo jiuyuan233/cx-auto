@@ -1,8 +1,8 @@
 {
- "updated_at": "2026-12-19 14:14",
- "videos": 31,
- "quizzes": 7,
- "finished": 2,
+ "updated_at": "2026-12-19 19:25",
+ "videos": 13,
+ "quizzes": 1,
+ "finished": 1,
  "courses": [
   {
    "course": "大学生职业生涯与发展规划",
@@ -11,7 +11,7 @@
    "left": 0,
    "done_pt": null,
    "total_pt": null,
-   "err": "",
+   "err": "Page.goto: Timeout 60000ms exceeded.\nCall log:\n  - navigating to \"https://mooc2-ans.huuc.edu.cn/mooc2-ans/mycourse/stu?c",
    "key": "269154829159619174"
   },
   {
@@ -96,9 +96,9 @@
   },
   {
    "course": "大学生心理健康教育（智慧课程）",
-   "videos": 25,
+   "videos": 11,
    "quizzes": 0,
-   "left": 162,
+   "left": 166,
    "done_pt": 125,
    "total_pt": 257,
    "err": "",
@@ -107,8 +107,8 @@
   {
    "course": "新世纪大学英语综合教程(一)",
    "videos": 0,
-   "quizzes": 1,
-   "left": 0,
+   "quizzes": 0,
+   "left": 15,
    "done_pt": 34,
    "total_pt": 57,
    "err": "",
@@ -116,10 +116,10 @@
   },
   {
    "course": "新世纪大学英语综合教程(一)",
-   "videos": 4,
-   "quizzes": 6,
-   "left": 0,
-   "done_pt": 31,
+   "videos": 0,
+   "quizzes": 1,
+   "left": 15,
+   "done_pt": 32,
    "total_pt": 57,
    "err": "",
    "key": "201780805156290484"
@@ -131,8 +131,7 @@
    "left": 71,
    "done_pt": 18,
    "total_pt": 214,
-   "err": "",
-   "key": "219232606153566712"
+   "err": ""
   },
   {
    "course": "军事理论课教学",
@@ -141,8 +140,7 @@
    "left": 0,
    "done_pt": 0,
    "total_pt": 0,
-   "err": "",
-   "key": "205372276154422672"
+   "err": ""
   }
  ]
 }
