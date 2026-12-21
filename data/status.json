@@ -1,7 +1,7 @@
 {
- "updated_at": "2026-12-21 08:48",
- "videos": 9,
- "quizzes": 0,
+ "updated_at": "2026-12-21 14:19",
+ "videos": 8,
+ "quizzes": 1,
  "finished": 1,
  "courses": [
   {
@@ -86,7 +86,7 @@
   },
   {
    "course": "大学生心理健康教育（智慧课程）",
-   "videos": 1,
+   "videos": 0,
    "quizzes": 0,
    "left": 169,
    "done_pt": 125,
@@ -107,7 +107,7 @@
   {
    "course": "新世纪大学英语综合教程(一)",
    "videos": 0,
-   "quizzes": 0,
+   "quizzes": 1,
    "left": 15,
    "done_pt": 32,
    "total_pt": 57,
