@@ -1,6 +1,6 @@
 {
- "updated_at": "2026-12-21 14:19",
- "videos": 8,
+ "updated_at": "2026-12-21 19:50",
+ "videos": 6,
  "quizzes": 1,
  "finished": 1,
  "courses": [
@@ -86,9 +86,9 @@
   },
   {
    "course": "大学生心理健康教育（智慧课程）",
-   "videos": 0,
+   "videos": 4,
    "quizzes": 0,
-   "left": 169,
+   "left": 166,
    "done_pt": 125,
    "total_pt": 257,
    "err": "",
@@ -109,20 +109,19 @@
    "videos": 0,
    "quizzes": 1,
    "left": 15,
-   "done_pt": 32,
+   "done_pt": 33,
    "total_pt": 57,
    "err": "",
    "key": "201780805156290484"
   },
   {
    "course": "高等数学A",
-   "videos": 6,
+   "videos": 0,
    "quizzes": 0,
    "left": 69,
    "done_pt": 23,
    "total_pt": 214,
-   "err": "",
-   "key": "219232606153566712"
+   "err": ""
   },
   {
    "course": "军事理论课教学",
@@ -131,8 +130,7 @@
    "left": 0,
    "done_pt": 0,
    "total_pt": 0,
-   "err": "",
-   "key": "205372276154422672"
+   "err": ""
   },
   {
    "course": "军事理论（同济大学版）",
@@ -141,8 +139,7 @@
    "left": 0,
    "done_pt": null,
    "total_pt": null,
-   "err": "",
-   "key": "268008349157042838"
+   "err": ""
   }
  ]
 }
