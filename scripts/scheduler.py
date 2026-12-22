@@ -20,6 +20,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 CST = timezone(timedelta(hours=8))
+LEDGER_PATH = "data/runtime.json"
 
 PRIORITY_PATH = "data/course_priority.txt"   # 人工可编辑的课程优先级表
 
