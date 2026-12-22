@@ -34,7 +34,8 @@ from urllib.parse import parse_qs
 import requests
 from playwright.sync_api import Frame, Page, sync_playwright
 
-from scheduler import (CST, force_enabled, gate, load_ledger, pick_courses,
+from scheduler import (CST, ensure_priority_file, force_enabled, gate,
+                       load_ledger, load_priority, pick_courses,
                        save_ledger, shift_deadline)
 
 AES_KEY = b"u2oh6Vu^HWe4_AES"
@@ -856,7 +857,14 @@ def main() -> None:
     deadline = shift_deadline(now)
     session = build_session(user, pwd)
     courses = list_courses(session)
-    todo = pick_courses(rt, courses, now)
+    # 人工优先级模式（data/course_priority.txt 可手动编辑）：权重>0 的课程
+    # 按数字降序优先刷、0/负数暂停、未列出排尾；文件生效期间飞书静音
+    priority = load_priority()
+    ensure_priority_file(courses)
+    silent = bool(priority)
+    todo = pick_courses(rt, courses, now, priority=priority or None)
+    if silent:
+        log(f"优先级模式生效（{len(priority)} 门已定序）——本轮飞书通知静音")
     if only:
         todo = [c for c in todo if only in c["name"]]
     log(f"到期课程 {len(todo)}/{len(courses)} 门："
@@ -961,7 +969,11 @@ def main() -> None:
             rt["err_pushed"][k] = today
     if err_items:
         msgs.append("⚠️ 刷课异常: " + "; ".join(err_items)[:400])
-    if msgs:
+    if silent:
+        # 优先级模式：只刷不报（用户 2026-12-13 要求，删空 priority 文件即恢复通知）
+        open(PUSH_FILE, "w").close()
+        log("优先级模式：本轮飞书通知静音")
+    elif msgs:
         with open(PUSH_FILE, "w", encoding="utf-8") as f:
             f.write("\n".join(msgs))
         log(f"待推内容 {len(msgs)} 条 → {PUSH_FILE}")
