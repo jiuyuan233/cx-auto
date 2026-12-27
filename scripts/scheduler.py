@@ -27,7 +27,7 @@ PRIORITY_PATH = "data/course_priority.txt"   # 人工可编辑的课程优先级
 
 def load_priority(path: str = PRIORITY_PATH) -> dict[str, int]:
     """读取人工维护的课程优先级表：每行 `课程名 权重`（空格/tab 分隔），
-    `#` 开头为注释。权重>0 越大越先刷；0 或负数 = 显式禁用该课程。
+    `#` 开头为注释。权重范围 0–100，越大越先刷；0 = 显式禁用该课程。
     解析失败的行跳过（不影响其余行）。"""
     try:
         with open(path, encoding="utf-8") as f:
@@ -39,32 +39,38 @@ def load_priority(path: str = PRIORITY_PATH) -> dict[str, int]:
         line = line.strip()
         if not line or line.startswith("#"):
             continue
-        parts = line.split(None, 1)
+        # 课程名称可能含空格；权重固定在行尾，因此从右侧拆分。
+        parts = line.rsplit(None, 1)
         if len(parts) < 2:
             continue
         name, w = parts[0].strip(), parts[1].strip()
         try:
-            pri[name] = int(w)
+            weight = int(w)
         except ValueError:
             print(f"# 课程优先级：权重非整数，跳过该行: {line}", file=sys.stderr)
+            continue
+        if not 0 <= weight <= 100:
+            print(f"# 课程优先级：权重须在 0–100，跳过该行: {line}", file=sys.stderr)
+            continue
+        pri[name] = weight
     return pri
 
 
 def ensure_priority_file(courses: list[dict], path: str = PRIORITY_PATH) -> None:
     """课程优先级表不存在时，按当前课程列表自动生成初始文件
-    （全部权重 0 = 默认调度），用户随后手动改数字即可控制顺序。"""
+    （全部权重 50 = 默认优先级），用户随后手动改数字即可控制顺序。"""
     if os.path.exists(path):
         return
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         f.write("# 课程优先级（本文件可手动编辑；网页改完 commit 即在下一班生效）\n")
-        f.write("# 格式：课程名 权重   （权重为正整数，越大越先刷；0 或负数 = 暂停该课程）\n")
+        f.write("# 格式：课程名 权重（0–100；0 = 不刷，100 = 最高优先级；默认 50）\n")
         f.write("# 名称支持部分匹配（写「军事理论」可匹配「军事理论（同济大学版）」）\n")
         f.write("# 未列出的课程排在已列课程之后按默认规则刷；删除本文件即恢复默认调度\n")
-        f.write("# ——以下为系统按当前课程列表自动生成的初始清单（全部权重 0）——\n")
+        f.write("# ——以下为系统按当前课程列表自动生成的初始清单（默认权重 50）——\n")
         for c in courses:
-            f.write(f"{c.get('name', '')} 0\n")
-    print(f"# 课程优先级表已生成: {path}（全部权重 0，可手动编辑）", file=sys.stderr)
+            f.write(f"{c.get('name', '')} 50\n")
+    print(f"# 课程优先级表已生成: {path}（默认权重 50，可手动编辑）", file=sys.stderr)
 
 RUN_BUDGET_MIN = int(os.environ.get("RUN_BUDGET_MIN", "330"))  # 单班刷课预算
 NIGHT_START = (21, 0)     # 北京 21:00 后不刷
@@ -151,8 +157,8 @@ def pick_courses(ledger: dict, courses: list[dict],
     """课程轮转调度（纯函数）。
 
     priority（人工维护的课程优先级表，可为 None）：
-      权重>0 的课程按权重降序优先刷（同权重按「有错误优先、最久未试」）；
-      权重 <=0 = 显式禁用该课程（跳过不刷）；
+      权重 1–100 的课程按权重降序优先刷（同权重按「有错误优先、最久未试」）；
+      权重 0 = 显式禁用该课程（跳过不刷）；
       未列出的课程排在已列课程之后，按原有规则刷。
     """
     out: list[tuple] = []
@@ -166,8 +172,8 @@ def pick_courses(ledger: dict, courses: list[dict],
         base = (0 if k in ledger.get("errors", {}) else 1, -gap)
         wgt = _match_weight(c.get("name", ""), priority) if priority else None
         if priority and wgt is not None:
-            if wgt <= 0:
-                continue                      # 显式禁用（0/负数）
+            if wgt == 0:
+                continue                      # 显式禁用
             out.append((-wgt, *base, c))      # 权重降序（-wgt 小者先）
         elif priority:
             listed.append((10 ** 9, *base, c))  # 未列出 → 排尾，原规则

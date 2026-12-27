@@ -6,7 +6,7 @@
 - total == 0    → 无任务点
 - done == total → 已完成（✅）
 - 其余          → 进行中（🔄，带百分比）
-无视频无测验的课本轮增量天然为空，不会误标完成。
+课件（PDF/PPT）与视频、测验一样计入本轮增量；缺失课件字段的旧快照按 0 处理。
 """
 import json
 from datetime import datetime, timedelta, timezone
@@ -23,6 +23,7 @@ def render(data: dict) -> str:
         f"**⏱ 最近刷新**：{data['updated_at']}（北京时间）　"
         # finished 用 .get 容错：快照结构变更时须同步检查本脚本的字段依赖
         f"**本轮**：视频 +{data['videos']}、测验 +{data['quizzes']}、"
+        f"课件 +{data.get('materials', 0)}、"
         f"刷完 {data.get('finished', 0)} 门",
         "",
         "| 课程 | 任务点 | 状态 | 本轮增量 |",
@@ -47,6 +48,8 @@ def render(data: dict) -> str:
             inc.append(f"视频 +{r['videos']}")
         if r["quizzes"]:
             inc.append(f"测验 +{r['quizzes']}")
+        if r.get("materials", 0):
+            inc.append(f"课件 +{r['materials']}")
         lines.append(f"| {name} | {prog} | {state} | {'、'.join(inc) or '—'} |")
     return "\n".join(lines)
 

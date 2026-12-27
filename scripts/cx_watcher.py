@@ -709,24 +709,74 @@ def handle_pop_quiz(page: Page) -> None:
 # ---------------------------------------------------------------------------
 # 主流程
 # ---------------------------------------------------------------------------
-def scan_task_frames(page: Page) -> tuple[list[Frame], Frame | None]:
-    """枚举卡片页 iframe：全部 video frame / 测验 frame。
+def scan_task_frames(page: Page) -> tuple[list[Frame], Frame | None, list[Frame]]:
+    """枚举卡片页 iframe：全部 video / 测验 / PDF-PPT 课件 frame。
 
     一个节点可含多个视频任务点——只刷第一个会让节点永不点亮、
-    反复重刷同一视频。work frame 已提交时无 .TiMu，URL 特征放宽，
-    由调用方二次区分。"""
+    反复重刷同一视频。PDF/PPT 在线课件实测使用 /ananas/modules/pdf/；
+    work frame 已提交时无 .TiMu，URL 特征放宽，由调用方二次区分。"""
     video_frames: list[Frame] = []
     quiz_frame = None
+    material_frames: list[Frame] = []
     for f in page.frames:
         try:
             u = f.url
-            if "video" in u and f.locator("video").count():
+            if re.search(r"/ananas/modules/pdf/", u, re.I):
+                material_frames.append(f)
+            elif "video" in u and f.locator("video").count():
                 video_frames.append(f)
             elif re.search(r"/work/|/exam-ans/|doHomeWorkNew|work/view", u):
                 quiz_frame = f
         except Exception:
             continue
-    return video_frames, quiz_frame
+    return video_frames, quiz_frame, material_frames
+
+
+def read_courseware(page: Page, frame: Frame, deadline_ts: float) -> bool | str:
+    """等待一个超星 PDF/PPT 在线课件加载，并滚动浏览可见页面。
+
+    课程平台实测 PDF 与 PPT 均嵌在 /ananas/modules/pdf/index.html，
+    viewer 以图片/文本呈现；这里只读加载内容，不播放视频或触碰测验。"""
+    if time.time() >= deadline_ts:
+        return "budget"
+    try:
+        frame.wait_for_load_state("load", timeout=8000)
+    except Exception:
+        pass
+    try:
+        frame.wait_for_function(
+            "() => document.readyState === 'complete' && "
+            "(document.images.length === 0 || "
+            "Array.from(document.images).some(i => i.complete && i.naturalWidth > 0))",
+            timeout=8000)
+    except Exception:
+        pass
+    try:
+        info = frame.evaluate("""() => ({
+            text: (document.body?.innerText || '').trim(),
+            images: document.images.length,
+            loadedImages: Array.from(document.images).filter(i => i.complete && i.naturalWidth > 0).length,
+            height: Math.max(document.documentElement?.scrollHeight || 0, document.body?.scrollHeight || 0),
+            viewport: window.innerHeight || 1
+        })""")
+        if not info["text"] and not info["loadedImages"]:
+            log("  课件 viewer 未呈现可读内容")
+            return False
+        height = max(1, int(info["height"]))
+        viewport = max(1, int(info["viewport"]))
+        steps = min(20, max(1, (height + viewport - 1) // viewport))
+        for i in range(steps):
+            if time.time() >= deadline_ts:
+                return "budget"
+            y = min(i * viewport, max(0, height - viewport))
+            frame.evaluate("y => window.scrollTo(0, y)", y)
+            page.wait_for_timeout(300)
+        page.wait_for_timeout(1200)
+        frame.evaluate("window.scrollTo(0, 0)")
+        return True
+    except Exception as e:
+        log(f"  课件 viewer 读取失败: {str(e)[:80]}")
+        return False
 
 
 def run_course(page: Page, session: requests.Session, c: dict,
@@ -735,7 +785,8 @@ def run_course(page: Page, session: requests.Session, c: dict,
     （点节点后章节树 frame 会被 SPA 重建，复用旧引用必
     Frame detached → 整门课中止）。死账节点本轮跳过，防死循环；
     同一节点两轮无进度进展（stall）也跳过——疑似任务点不入账。"""
-    stat = {"course": c["name"], "videos": 0, "quizzes": 0, "left": 0,
+    stat = {"course": c["name"], "videos": 0, "quizzes": 0,
+            "materials": 0, "left": 0,
             "done_pt": None, "total_pt": None, "err": ""}
     dead_kids: set[str] = set()
     fail_counts: dict[str, int] = {}
@@ -778,14 +829,25 @@ def run_course(page: Page, session: requests.Session, c: dict,
             log(f"→ 节点 {node['title'][:30]}")
             tree.locator(f'.chapter_item[id="cur{node["kid"]}"]').first.click()
             page.wait_for_timeout(7000)
-            video_frames, quiz_frame = scan_task_frames(page)
-            if not video_frames and quiz_frame is None:
+            video_frames, quiz_frame, material_frames = scan_task_frames(page)
+            if not video_frames and quiz_frame is None and not material_frames:
                 # iframe 懒加载：最多再等 30s，每 6s 扫一次
                 for _ in range(5):
                     page.wait_for_timeout(6000)
-                    video_frames, quiz_frame = scan_task_frames(page)
-                    if video_frames or quiz_frame is not None:
+                    video_frames, quiz_frame, material_frames = scan_task_frames(page)
+                    if video_frames or quiz_frame is not None or material_frames:
                         break
+            viewed_this_node = 0
+            for mf in material_frames:
+                viewed = read_courseware(page, mf, deadline_ts)
+                if viewed == "budget":
+                    log("预算将尽，退出本轮（课件下轮续看）")
+                    return stat
+                if viewed:
+                    stat["materials"] += 1
+                    viewed_this_node += 1
+            if viewed_this_node:
+                log(f"  课件已打开并浏览 {viewed_this_node} 份（PDF/PPT）")
             if video_frames:
                 # 逐个刷完节点内全部视频任务点
                 for vf in video_frames:
@@ -807,7 +869,7 @@ def run_course(page: Page, session: requests.Session, c: dict,
             # 看完视频还需交节点内测验，elif 结构会让测验永远不被处理
             if video_frames:
                 # 长时间挂机后 iframe 可能已重建，重新扫描拿最新测验引用
-                _, quiz_frame2 = scan_task_frames(page)
+                _, quiz_frame2, _ = scan_task_frames(page)
                 quiz_frame = quiz_frame2 or quiz_frame
             if quiz_frame is not None:
                 if quiz_frame.locator(".TiMu").count():
@@ -818,8 +880,8 @@ def run_course(page: Page, session: requests.Session, c: dict,
                 else:
                     log("  测验无待答题目（已完成/已提交），跳过不记死账")
                     dead_kids.add(node["kid"])
-            elif not video_frames:
-                log("  节点无视频无测验（纯文档节点），记死账")
+            elif not video_frames and not viewed_this_node:
+                log("  节点无视频、测验或可读课件，记死账")
                 dead_kids.add(node["kid"])
     except Exception as e:
         stat["err"] = str(e)[:120]
@@ -899,6 +961,7 @@ def main() -> None:
                 rt["last_ok"][k] = iso
                 rt["errors"].pop(k, None)
             rt["progress"][k] = {"name": c["name"], "left": stat["left"],
+                                 "materials": stat["materials"],
                                  "done": stat["done_pt"], "total": stat["total_pt"]}
             # 新增完成判定：本次刷到 done==total（非 0）且从未推送过。
             # 首见即完成（账本无历史）须有本班刷动量——空跑发现历史完成
@@ -909,7 +972,8 @@ def main() -> None:
                     and stat["done_pt"] == stat["total_pt"]
                     and k not in rt["pushed"]):
                 if prev_done is None:
-                    newly = stat["videos"] > 0 or stat["quizzes"] > 0
+                    newly = (stat["videos"] > 0 or stat["quizzes"] > 0
+                             or stat["materials"] > 0)
                 else:
                     newly = prev_done < stat["done_pt"] or (prev_left or 1) > 0
             if newly:
@@ -925,6 +989,7 @@ def main() -> None:
         else:
             prog = rt["progress"].get(k) or {}
             snap_courses.append({"course": c["name"], "videos": 0, "quizzes": 0,
+                                 "materials": 0,
                                  "left": prog.get("left"),
                                  "done_pt": prog.get("done"),
                                  "total_pt": prog.get("total"),
@@ -933,9 +998,11 @@ def main() -> None:
         "updated_at": now.strftime("%Y-%m-%d %H:%M"),
         "videos": sum(r["videos"] for r in results),
         "quizzes": sum(r["quizzes"] for r in results),
+        "materials": sum(r["materials"] for r in results),
         # finished 字段被 update_readme.py 渲染依赖，改快照结构须同步检查
         "finished": sum(1 for r in results
-                        if r["left"] == 0 and (r["videos"] or r["quizzes"])),
+                        if r["left"] == 0 and
+                        (r["videos"] or r["quizzes"] or r["materials"])),
         "courses": snap_courses,
     }
     os.makedirs("data", exist_ok=True)
@@ -956,6 +1023,8 @@ def main() -> None:
             inc.append(f"本轮视频 {r['videos']} 个")
         if r["quizzes"]:
             inc.append(f"测验 {r['quizzes']} 个")
+        if r.get("materials"):
+            inc.append(f"课件 {r['materials']} 份")
         detail = "、".join(inc)
         msgs.append(f"🎉《{r['course']}》全部任务点已刷完"
                     + (f"（{detail}{prog}）" if detail else f"（{prog}）"))
@@ -979,7 +1048,7 @@ def main() -> None:
         log(f"待推内容 {len(msgs)} 条 → {PUSH_FILE}")
     else:
         log("常规成功静默轮，无待推内容")
-    log(f"本轮: 视频 {snap['videos']} 测验 {snap['quizzes']}，"
+    log(f"本轮: 视频 {snap['videos']} 测验 {snap['quizzes']} 课件 {snap['materials']}，"
         f"处理 {len(results)}/{len(courses)} 门")
     # AI 调用控制状态落账：日配额计数 + 答案缓存（跨班复用，同题零消耗）
     rt["nim_usage"] = dict(AI_PERSONAL_USAGE)
