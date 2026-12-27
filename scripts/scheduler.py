@@ -57,20 +57,33 @@ def load_priority(path: str = PRIORITY_PATH) -> dict[str, int]:
 
 
 def ensure_priority_file(courses: list[dict], path: str = PRIORITY_PATH) -> None:
-    """课程优先级表不存在时，按当前课程列表自动生成初始文件
-    （全部权重 50 = 默认优先级），用户随后手动改数字即可控制顺序。"""
-    if os.path.exists(path):
+    """创建优先级表，并将每个新发现的课程以权重 50 追加。
+
+    已有课程条目及手动权重保持不变；重复调用不会重复追加。"""
+    is_new = not os.path.exists(path)
+    if is_new:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("# 课程优先级（本文件可手动编辑；网页改完 commit 即在下一班生效）\n")
+            f.write("# 格式：课程名 权重（0–100；0 = 不刷，100 = 最高优先级；默认 50）\n")
+            f.write("# 名称支持部分匹配（写「军事理论」可匹配「军事理论（同济大学版）」）\n")
+            f.write("# 新发现的课程会自动追加为 50；已有课程的手动设置保持不变\n")
+            f.write("# 删除本文件即恢复默认调度\n")
+    existing = load_priority(path)
+    known_names = set(existing)
+    new_names = list(dict.fromkeys(
+        name for c in courses
+        if (name := str(c.get("name", "")).strip()) and name not in known_names
+    ))
+    if not new_names:
         return
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write("# 课程优先级（本文件可手动编辑；网页改完 commit 即在下一班生效）\n")
-        f.write("# 格式：课程名 权重（0–100；0 = 不刷，100 = 最高优先级；默认 50）\n")
-        f.write("# 名称支持部分匹配（写「军事理论」可匹配「军事理论（同济大学版）」）\n")
-        f.write("# 未列出的课程排在已列课程之后按默认规则刷；删除本文件即恢复默认调度\n")
-        f.write("# ——以下为系统按当前课程列表自动生成的初始清单（默认权重 50）——\n")
-        for c in courses:
-            f.write(f"{c.get('name', '')} 50\n")
-    print(f"# 课程优先级表已生成: {path}（默认权重 50，可手动编辑）", file=sys.stderr)
+    with open(path, "a", encoding="utf-8") as f:
+        if not is_new:
+            f.write("\n# ——新发现课程，自动加入（默认权重 50）——\n")
+        for name in new_names:
+            f.write(f"{name} 50\n")
+    action = "已生成" if is_new else "已追加新课程"
+    print(f"# 课程优先级表{action}: {path}（{len(new_names)} 门默认权重 50）", file=sys.stderr)
 
 RUN_BUDGET_MIN = int(os.environ.get("RUN_BUDGET_MIN", "330"))  # 单班刷课预算
 NIGHT_START = (21, 0)     # 北京 21:00 后不刷
