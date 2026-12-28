@@ -795,7 +795,21 @@ def run_course(page: Page, session: requests.Session, c: dict,
     stall: dict[str, int] = {}
     try:
         while time.time() < deadline_ts:
-            page.goto(course_stu_url(session, c), timeout=60000)
+            course_url = course_stu_url(session, c)
+            for nav_attempt in range(2):
+                try:
+                    page.goto(course_url, timeout=60000)
+                    break
+                except Exception as nav_error:
+                    message = str(nav_error).lower()
+                    transient = any(token in message for token in (
+                        "timeout", "net::err_", "err_connection",
+                        "navigation interrupted",
+                    ))
+                    if nav_attempt or not transient:
+                        raise
+                    log(f"[{c['name']}] 页面导航暂时失败，5 秒后重试一次")
+                    page.wait_for_timeout(5000)
             page.wait_for_timeout(4000)
             tree = goto_chapter_tree(page)
             if tree is None:
