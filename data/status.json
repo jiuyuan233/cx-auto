@@ -1,9 +1,9 @@
 {
- "updated_at": "2026-12-28 20:19",
- "videos": 2,
- "quizzes": 5,
- "materials": 33,
- "finished": 0,
+ "updated_at": "2026-12-29 08:47",
+ "videos": 47,
+ "quizzes": 9,
+ "materials": 64,
+ "finished": 1,
  "courses": [
   {
    "course": "大学生职业生涯与发展规划",
@@ -13,8 +13,7 @@
    "left": 0,
    "done_pt": null,
    "total_pt": null,
-   "err": "",
-   "key": "269154829159619174"
+   "err": ""
   },
   {
    "course": "国家安全教育",
@@ -24,8 +23,7 @@
    "left": 0,
    "done_pt": null,
    "total_pt": null,
-   "err": "",
-   "key": "246136739158948930"
+   "err": ""
   },
   {
    "course": "2026级-校规校纪",
@@ -35,8 +33,7 @@
    "left": 0,
    "done_pt": null,
    "total_pt": null,
-   "err": "",
-   "key": "268371439158553251"
+   "err": ""
   },
   {
    "course": "计算思维与人工智能16044261,16044262,16044263,16044264(111)",
@@ -46,8 +43,7 @@
    "left": 0,
    "done_pt": null,
    "total_pt": null,
-   "err": "",
-   "key": "268023551157077943"
+   "err": ""
   },
   {
    "course": "建筑环境与能源应用工程概论",
@@ -57,8 +53,7 @@
    "left": 0,
    "done_pt": 17,
    "total_pt": 17,
-   "err": "",
-   "key": "228141406157088208"
+   "err": ""
   },
   {
    "course": "2026-2027第一学期星期一下午七八体育课",
@@ -68,19 +63,17 @@
    "left": 0,
    "done_pt": null,
    "total_pt": null,
-   "err": "",
-   "key": "268016715157062544"
+   "err": ""
   },
   {
    "course": "建筑环境与能源应用工程虚拟教研室",
-   "videos": 2,
+   "videos": 0,
    "quizzes": 0,
-   "materials": 22,
+   "materials": 0,
    "left": 5,
    "done_pt": 96,
    "total_pt": 123,
-   "err": "",
-   "key": "219869929157027784"
+   "err": ""
   },
   {
    "course": "思想道德与法治（校级网络课程）",
@@ -95,11 +88,11 @@
   },
   {
    "course": "大学生心理健康教育（智慧课程）",
-   "videos": 0,
-   "quizzes": 0,
-   "materials": 0,
-   "left": 168,
-   "done_pt": 125,
+   "videos": 47,
+   "quizzes": 2,
+   "materials": 31,
+   "left": 156,
+   "done_pt": 135,
    "total_pt": 257,
    "err": "",
    "key": "260598171156188851"
@@ -107,9 +100,9 @@
   {
    "course": "新世纪大学英语综合教程(一)",
    "videos": 0,
-   "quizzes": 0,
-   "materials": 0,
-   "left": 13,
+   "quizzes": 1,
+   "materials": 2,
+   "left": 14,
    "done_pt": 34,
    "total_pt": 57,
    "err": "",
@@ -118,12 +111,12 @@
   {
    "course": "新世纪大学英语综合教程(一)",
    "videos": 0,
-   "quizzes": 5,
-   "materials": 11,
-   "left": 10,
+   "quizzes": 6,
+   "materials": 31,
+   "left": 0,
    "done_pt": 36,
    "total_pt": 57,
-   "err": "Page.goto: Timeout 60000ms exceeded.\nCall log:\n  - navigating to \"https://mooc2-ans.huuc.edu.cn/mooc2-ans/mycourse/stu?c",
+   "err": "",
    "key": "201780805156290484"
   },
   {
