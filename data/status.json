@@ -1,9 +1,9 @@
 {
- "updated_at": "2026-12-29 20:19",
- "videos": 3,
- "quizzes": 0,
- "materials": 6,
- "finished": 0,
+ "updated_at": "2026-12-30 08:48",
+ "videos": 49,
+ "quizzes": 6,
+ "materials": 81,
+ "finished": 1,
  "courses": [
   {
    "course": "大学生职业生涯与发展规划",
@@ -73,10 +73,10 @@
   },
   {
    "course": "建筑环境与能源应用工程虚拟教研室",
-   "videos": 1,
+   "videos": 2,
    "quizzes": 0,
-   "materials": 0,
-   "left": 13,
+   "materials": 48,
+   "left": 0,
    "done_pt": 98,
    "total_pt": 123,
    "err": "",
@@ -95,21 +95,21 @@
   },
   {
    "course": "大学生心理健康教育（智慧课程）",
-   "videos": 0,
-   "quizzes": 0,
-   "materials": 0,
-   "left": 167,
-   "done_pt": 135,
+   "videos": 43,
+   "quizzes": 2,
+   "materials": 29,
+   "left": 154,
+   "done_pt": 136,
    "total_pt": 257,
    "err": "",
    "key": "260598171156188851"
   },
   {
    "course": "新世纪大学英语综合教程(一)",
-   "videos": 0,
-   "quizzes": 0,
-   "materials": 1,
-   "left": 15,
+   "videos": 4,
+   "quizzes": 4,
+   "materials": 4,
+   "left": 13,
    "done_pt": 34,
    "total_pt": 57,
    "err": "",
@@ -119,7 +119,7 @@
    "course": "新世纪大学英语综合教程(一)",
    "videos": 0,
    "quizzes": 0,
-   "materials": 1,
+   "materials": 0,
    "left": 14,
    "done_pt": 36,
    "total_pt": 57,
@@ -127,14 +127,13 @@
   },
   {
    "course": "高等数学A",
-   "videos": 2,
+   "videos": 0,
    "quizzes": 0,
-   "materials": 4,
+   "materials": 0,
    "left": 28,
    "done_pt": 34,
    "total_pt": 87,
-   "err": "",
-   "key": "219232606153566712"
+   "err": ""
   },
   {
    "course": "军事理论课教学",
@@ -144,8 +143,7 @@
    "left": 0,
    "done_pt": 0,
    "total_pt": 0,
-   "err": "",
-   "key": "205372276154422672"
+   "err": ""
   },
   {
    "course": "军事理论（同济大学版）",
@@ -155,8 +153,7 @@
    "left": 0,
    "done_pt": null,
    "total_pt": null,
-   "err": "",
-   "key": "268008349157042838"
+   "err": ""
   }
  ]
 }
