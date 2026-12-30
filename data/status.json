@@ -1,8 +1,8 @@
 {
- "updated_at": "2026-12-30 14:48",
- "videos": 12,
- "quizzes": 7,
- "materials": 40,
+ "updated_at": "2026-12-30 20:16",
+ "videos": 4,
+ "quizzes": 8,
+ "materials": 37,
  "finished": 1,
  "courses": [
   {
@@ -106,9 +106,9 @@
   },
   {
    "course": "新世纪大学英语综合教程(一)",
-   "videos": 3,
-   "quizzes": 1,
-   "materials": 2,
+   "videos": 0,
+   "quizzes": 0,
+   "materials": 1,
    "left": 15,
    "done_pt": 34,
    "total_pt": 57,
@@ -117,9 +117,9 @@
   },
   {
    "course": "新世纪大学英语综合教程(一)",
-   "videos": 0,
-   "quizzes": 6,
-   "materials": 31,
+   "videos": 2,
+   "quizzes": 8,
+   "materials": 32,
    "left": 0,
    "done_pt": 36,
    "total_pt": 57,
@@ -130,9 +130,9 @@
    "course": "高等数学A",
    "videos": 7,
    "quizzes": 0,
-   "materials": 7,
-   "left": 26,
-   "done_pt": 35,
+   "materials": 4,
+   "left": 27,
+   "done_pt": 36,
    "total_pt": 87,
    "err": "",
    "key": "219232606153566712"
