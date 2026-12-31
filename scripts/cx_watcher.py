@@ -40,7 +40,7 @@ from playwright.sync_api import Frame, Page, sync_playwright
 from quiz_ui import (editors, fill_text, find_works, has_receipt, options, question_info,
                      quiz_diagnostic, reading_parts, select_options, submit_button, submit_quiz)
 from scheduler import (CST, ensure_priority_file, force_enabled, admission, execution_cutoff,
-                       discovery_only, is_new, daytime,
+                       discovery_only, is_new, platform_allowed, on_actions,
                        load_ledger, load_priority, pick_courses,
                        save_ledger)
 
@@ -48,7 +48,7 @@ AES_KEY = b"u2oh6Vu^HWe4_AES"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36")
 
-PUSH_FILE = "/tmp/push-message.txt"
+PUSH_FILE = "/tmp/push-message.txt" if on_actions() else os.devnull
 VIDEO_MAX_SEC = int(os.environ.get("VIDEO_MAX_SEC", "7200"))
 SHIFT_END = float("inf")
 
@@ -68,12 +68,12 @@ def aes_encrypt(plain: str) -> str:
 
 
 def build_session(username: str, password: str) -> requests.Session:
-    if not daytime(datetime.now(CST)):
+    if not platform_allowed(datetime.now(CST)):
         raise RuntimeError('夜间门禁，禁止登录')
     s = requests.Session()
     s.headers.update({"User-Agent": UA, "Accept-Language": "zh-CN,zh;q=0.9"})
     s.get("https://passport2.huuc.edu.cn/login", params={"fid": "12"}, timeout=30)
-    if not daytime(datetime.now(CST)):
+    if not platform_allowed(datetime.now(CST)):
         raise RuntimeError('夜间门禁，取消登录')
     r = s.post(
         "https://passport2.huuc.edu.cn/fanyalogin",
@@ -111,7 +111,7 @@ def list_courses(session: requests.Session) -> list[dict]:
     out, seen = [], set()
     start = 0
     while time.time() < SHIFT_END:
-        if not daytime(datetime.now(CST)):
+        if not platform_allowed(datetime.now(CST)):
             raise RuntimeError('夜间禁止访问课程列表')
         response = session.get('https://mooc2-ans.huuc.edu.cn/visit/courses/list',
                                params={'v':'1','rss':'1','start':str(start),'size':'100'}, timeout=20)
@@ -594,6 +594,7 @@ def read_courseware(page: Page, frame: Frame, deadline_ts: float) -> bool | str:
             log('  未发现已加载的文档查看器')
             return False
         pos = 0
+        last_report = 0
         while time.time() < deadline_ts:
             info = viewer.evaluate("""y => {
                 const roots = [document.scrollingElement || document.documentElement,
@@ -609,6 +610,9 @@ def read_courseware(page: Page, frame: Frame, deadline_ts: float) -> bool | str:
             top, height, viewport, images, loaded, content = info
             if not viewport or not height or (not images and not content):
                 return False
+            if time.time() - last_report > 60:
+                log(f'  浏览文档 {min(100, round((top+viewport)*100/height))}% ，共 {images} 张图像')
+                last_report = time.time()
             page.wait_for_timeout(1000)
             if top + viewport >= height - 2:
                 if viewer.evaluate('() => document.scrollingElement.scrollHeight') > height + 2 and top > 0 and viewer.evaluate('() => window.scrollY') > 0:
@@ -691,6 +695,37 @@ def process_node(page, stat, deadline):
             stat['issues']['测验未确认'] += total - confirmed
 
 
+def check_assignments(page, issues):
+    """只读作业列表。按实际作业行判断，排除顶部筛选器和已提交待批阅项。"""
+    tab = page.get_by_text('作业', exact=True).first
+    if not tab.count() or not tab.is_visible():
+        return
+    tab.click(timeout=3500)
+    for _ in range(12):
+        page.wait_for_timeout(400)
+        work = next((f for f in page.frames if '/mooc2/work/list' in f.url), None)
+        if not work:
+            continue
+        rows = work.locator('li[onclick*=goTask]:visible')
+        if not rows.count() and not work.get_by_text('暂无作业', exact=True).count():
+            continue
+        for row in rows.all():
+            state, title, remaining = row.evaluate("""e=>[
+                e.querySelector('.status')?.innerText.trim() || '',
+                e.querySelector('.overHidden2')?.innerText.trim() || '',
+                !!e.querySelector('.time.notOver')]""", timeout=1000)
+            if state not in ('未交','未提交','待提交','未完成','待完成','待做','进行中'):
+                continue
+            if re.search('口语|录音|录制|上传视频|朗读|面试|实践报告', title):
+                issues['独立作业需本人参与'] += 1
+            elif remaining:
+                issues['限时独立作业待处理'] += 1
+            else:
+                issues['独立作业未交，需核实补交权限'] += 1
+        return
+    issues['作业列表加载未确认'] += 1
+
+
 def run_course(page: Page, session: requests.Session, c: dict, deadline_ts: float,
                cursor: str = '', seen=None, slice_end=None, refresh=None) -> dict:
     """按节点轮转，单个长任务允许用完本节点的实际时长。每个节点只尝试一次。"""
@@ -705,6 +740,11 @@ def run_course(page: Page, session: requests.Session, c: dict, deadline_ts: floa
             for attempt in range(2):
                 try:
                     page.goto(course_stu_url(session, c), wait_until='domcontentloaded', timeout=45000)
+                    if not seen and not attempt and time.time() < deadline_ts - 30:
+                        try:
+                            check_assignments(page, stat['issues'])
+                        except Exception:
+                            stat['issues']['作业列表加载未确认'] += 1
                     tree = goto_chapter_tree(page)
                     if tree or any(f.get_by_text('暂无章节', exact=True).count() for f in page.frames):
                         break
@@ -793,7 +833,7 @@ def main() -> None:
         return
     if force:
         log("force=true，跳过间隔检查，本班强制开刷")
-    if not discover:
+    if not discover and on_actions():
         rt["last_tick"] = iso
     user = os.environ.get("CX_PHONE", "")
     pwd = os.environ.get("CX_PASSWORD", "")
@@ -818,7 +858,13 @@ def main() -> None:
     ensure_priority_file(courses)
     priority = load_priority()
     silent = bool(priority)
-    todo = pick_courses(rt, courses, now, priority=priority or None)
+    todo = pick_courses(rt if on_actions() else {**rt, 'last_try': {}}, courses, now, priority=priority or None)
+    if not on_actions():
+        def local_order(c):
+            row = rt['progress'].get(c['cid'] + c['clazz'], {})
+            pending = row.get('total') and (row.get('done') or 0) < row['total']
+            return (not is_new(c, rt), not pending)
+        todo.sort(key=local_order)
     if discover:
         todo = [c for c in todo if is_new(c, rt)]
         if not todo:

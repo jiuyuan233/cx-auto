@@ -97,3 +97,14 @@ class CardTests(unittest.TestCase):
     def test_flexible_chapter_markup(self):
         self.page.set_content('<div title="甲" id="cur1" class="chapter_item active"></div><div id="cur2" class="chapter_item"><i class="icon_yiwanc"></i></div>')
         self.assertEqual(w.unfinished_nodes(self.page.main_frame),[{'kid':'1','title':'甲'}])
+
+    def test_independent_assignment_rows(self):
+        from collections import Counter
+        self.page.set_content('<button>作业</button><iframe src="https://test.invalid/mooc2/work/list"></iframe>')
+        f=self.page.frames[1]
+        f.set_content('<div>未完成</div>'+''.join(f'<li onclick="goTask()"><p class=overHidden2>{title}</p><p class=status>{state}</p>{timer}</li>' for title,state,timer in [('口语测试','未交',''),('甲','未交',''),('乙','待批阅',''),('丙','未提交','<div class="time notOver"></div>')]))
+        issues=Counter()
+        w.check_assignments(self.page,issues)
+        self.assertEqual(sum(issues.values()),3)
+        self.assertEqual(issues['独立作业需本人参与'],1)
+        self.assertEqual(issues['限时独立作业待处理'],1)
