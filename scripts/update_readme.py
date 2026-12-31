@@ -22,7 +22,7 @@ def render(data: dict) -> str:
     lines = [
         f"**⏱ 最近刷新**：{data['updated_at']}（北京时间）　"
         # finished 用 .get 容错：快照结构变更时须同步检查本脚本的字段依赖
-        f"**本轮**：视频 +{data['videos']}、测验 +{data['quizzes']}、"
+        f"**本轮**：视频 +{data['videos']}、音频 +{data.get('audios', 0)}、测验 +{data['quizzes']}、"
         f"课件 +{data.get('materials', 0)}、"
         f"刷完 {data.get('finished', 0)} 门",
         "",
@@ -46,10 +46,16 @@ def render(data: dict) -> str:
         inc = []
         if r["videos"]:
             inc.append(f"视频 +{r['videos']}")
+        if r.get('audios'):
+            inc.append(f"音频 +{r['audios']}")
         if r["quizzes"]:
             inc.append(f"测验 +{r['quizzes']}")
         if r.get("materials", 0):
             inc.append(f"课件 +{r['materials']}")
+        if r.get('err') and r['err'] != '本轮预算未及':
+            state = '⚠️ 需复查'
+        for issue, count in r.get('issues', {}).items():
+            inc.append(f'{issue} {count}')
         lines.append(f"| {name} | {prog} | {state} | {'、'.join(inc) or '—'} |")
     return "\n".join(lines)
 

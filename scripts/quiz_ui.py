@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import Error, Frame, Locator, Page
 
-WORK_URL = re.compile(r'/work/|/exam-ans/|doHomeWorkNew', re.I)
+WORK_URL = re.compile(r'/work/|doHomeWorkNew', re.I)
 SUBMIT = ':is(a,button,input):is(.btnSubmit,[onclick*="btnBlueSubmit"]):visible'
 SUBMIT_TEXT = re.compile(r'^\s*(?:提交(?:作业|测验|答案)?|交卷)\s*$')
 DIALOG = ':is(.popBottom,.popDiv,.layui-layer-btn,[role=dialog],.modal-footer):visible'
@@ -60,7 +60,7 @@ def find_works(frames: list[Frame]) -> dict:
     works = {}
     for f in frames:
         path = urlsplit(f.url).path
-        if not WORK_URL.search(path) or 'selectworkquestionyipiyue' in path.lower():
+        if '/exam-ans/' in path.lower() or not WORK_URL.search(path) or 'selectworkquestionyipiyue' in path.lower():
             continue
         try:
             if (f.locator('.TiMu:visible').count() and not has_receipt(f)

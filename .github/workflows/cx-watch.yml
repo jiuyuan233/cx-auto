@@ -23,6 +23,10 @@ env:
 on:
   workflow_dispatch:
     inputs:
+      manual_all:
+        description: "立即运行一次全课程轮转（含夜间，最长 330 分钟）"
+        type: boolean
+        default: false
       force:
         description: "绕过间隔检查（手动立即补一班）"
         type: boolean
@@ -41,6 +45,7 @@ concurrency:
 jobs:
   watch:
     runs-on: ubuntu-latest
+    # manual_all 仅手动显式开启，常规定时仍走 gate。
     # 卡死必杀：单班 ≈345 分钟（安装 8 + 刷 330 + 收尾 2 + 缓冲 5），
     # 超时必被杀，不会堵住后续班次
     timeout-minutes: 355
@@ -92,6 +97,7 @@ jobs:
           CX_PASSWORD: ${{ secrets.CX_PASSWORD }}
           # 运行前检查在 cx_watcher 账本层（345 分钟窗口）；force 供手动补班绕过
           FORCE: ${{ inputs.force }}
+          MANUAL_ALL: ${{ inputs.manual_all }}
           FS_WEBHOOK: ${{ secrets.FS_WEBHOOK }}
           # AI_ENDPOINTS 由前序步骤经 GITHUB_ENV 传入，无需在此声明
         run: python scripts/cx_watcher.py
@@ -103,7 +109,7 @@ jobs:
           git config user.email "actions@github.com"
           cp data/runtime.json data/status.json /tmp/
           # 1) 先落账本：rebase 冲突用 -X theirs 消解——账本语义为「最新覆盖」，本班数据赢
-          git add data/runtime.json data/status.json
+          git add data/runtime.json data/status.json data/course_priority.txt
           git diff --cached --quiet || \
             git commit -m "chore(ledger): 账本落盘 $(TZ=Asia/Shanghai date +'%F %H:%M')"
           git fetch origin main

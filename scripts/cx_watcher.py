@@ -2,7 +2,7 @@
 """cx_watcher.py — 超星学习通挂机刷课引擎（协议实现）。
 
 机制：心跳由超星页面自身前端 JS 上报，本模块只负责打开章节学习页、
-让 <video> 保持 playing（play + muted + 防暂停 + 1x 倍速），时长自然
+让 <video> 保持 playing（正常速度），时长自然
 入账——不自造心跳协议。
 
 页面结构（协议事实）：
@@ -20,6 +20,8 @@
 """
 from __future__ import annotations
 
+from collections import Counter, defaultdict, deque
+from course_cards import card_pages, media_cards, play_media
 import base64
 import hashlib
 import json
@@ -46,8 +48,7 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 
 PUSH_FILE = "/tmp/push-message.txt"
 VIDEO_MAX_SEC = int(os.environ.get("VIDEO_MAX_SEC", "7200"))
-WATCH_INTERVAL = 30
-PER_VIDEO_POLL = 15
+SHIFT_END = float("inf")
 
 
 def log(msg: str) -> None:
@@ -184,125 +185,6 @@ def unfinished_nodes(tree: Frame) -> list[dict]:
 
 
 # ---------------------------------------------------------------------------
-# 视频挂机
-# ---------------------------------------------------------------------------
-def watch_video(page: Page, deadline_ts: float,
-                target_frame: Frame | None = None) -> bool | str:
-    """videojs API 触发播放（裸 video.play() 在 preload=none 时会被吞），
-    挂机到 ended。
-    target_frame 由 scan_task_frames 指定（一个节点多个视频任务点时逐个刷）；
-    未指定时自动搜索。返回 True=刷完 / False=真失败 / "budget"=预算将尽。"""
-    video_frame = target_frame
-    if video_frame is None:
-        for f in page.frames:
-            try:
-                if "video" in f.url and f.locator("video").count():
-                    video_frame = f
-                    break
-            except Exception:
-                continue
-    if video_frame is None:  # 兜底：任意含 video 的 frame
-        for f in page.frames:
-            try:
-                if f.locator("video").count():
-                    video_frame = f
-                    break
-            except Exception:
-                continue
-    if video_frame is None:
-        log("  无 video 元素")
-        return False
-
-    # videojs 播放器 API：muted + play + 防暂停 + ready 重试
-    started = video_frame.evaluate("""() => {
-        try {
-            let pl = null;
-            if (window.videojs && typeof videojs.getPlayers === 'function') {
-                const ps = videojs.getPlayers();
-                pl = ps[Object.keys(ps)[0]];
-            }
-            if (!pl && window.player && window.player.play) pl = window.player;
-            const v = document.querySelector('video');
-            if (!pl && !v) return 'no-player';
-            const kick = () => {
-                if (pl) { pl.muted(true); pl.play().catch(() => {}); }
-                else { v.muted = true; v.play().catch(() => {}); }
-            };
-            if (pl) {
-                pl.muted(true);
-                if (!pl._cxKeepAlive) {
-                    pl._cxKeepAlive = true;
-                    pl.on('pause', () => { if (!pl.ended()) kick(); });
-                }
-                pl.ready(kick);
-            }
-            kick();
-            if (v && !v._cxKeepAlive) {
-                v._cxKeepAlive = true;
-                v.addEventListener('pause', () => { if (!v.ended) {
-                    if (window.videojs) { const ps = videojs.getPlayers();
-                        const p2 = ps[Object.keys(ps)[0]]; if (p2) p2.play().catch(() => {}); }
-                    else v.play().catch(() => {}); } });
-            }
-            if (pl && pl.load) try { pl.load(); } catch (e) {}
-            return 'kicked';
-        } catch (e) { return 'ERR ' + e.message; }
-    }""")
-    log(f"  启动播放: {started}")
-
-    # 等元数据（MSE/延迟加载：play 后 duration 才从 NaN 变有效值）
-    duration = 0.0
-    for _ in range(36):
-        try:
-            duration = video_frame.locator("video").first.evaluate(
-                "el => el.duration") or 0
-            if duration == duration and duration > 0:  # 非 NaN
-                break
-        except Exception:
-            pass
-        page.wait_for_timeout(5000)
-    if not (duration == duration and duration > 0):
-        log("  video duration 拿不到，跳过")
-        return False
-    if time.time() + duration > deadline_ts:
-        log(f"  时长 {duration:.0f}s 超出本轮预算，留下一轮")
-        return "budget"
-
-    log(f"  挂机开始 dur={duration:.0f}s")
-    vloc = video_frame.locator("video").first
-    start = time.time()
-    while time.time() - start < VIDEO_MAX_SEC:
-        page.wait_for_timeout(PER_VIDEO_POLL * 1000)
-        try:
-            st = vloc.evaluate(
-                "el => ({t: el.currentTime, e: el.ended, p: el.paused})")
-        except Exception:
-            return False  # frame detached（可能已完成切换）
-        remain = duration - st["t"]
-        log(f"  进度 {st['t']:.0f}/{duration:.0f}s paused={st['p']} ended={st['e']}")
-        if st["e"] or remain <= 2:
-            log("  视频完成")
-            return True
-        if time.time() + remain + 60 > deadline_ts:
-            log("  预算将尽，退出本轮（下轮续刷）")
-            return "budget"
-        if st["p"]:
-            try:
-                video_frame.evaluate("""() => {
-                    try {
-                        const ps = videojs.getPlayers();
-                        const pl = ps[Object.keys(ps)[0]];
-                        if (pl) { pl.muted(true); pl.play().catch(() => {}); return; }
-                    } catch (e) {}
-                    const v = document.querySelector('video');
-                    if (v) v.play().catch(() => {});
-                }""")
-            except Exception:
-                return False
-    return False
-
-
-# ---------------------------------------------------------------------------
 # AI 客户端（OpenAI 兼容，dsh-our-free-model 本地网关）
 # ---------------------------------------------------------------------------
 def ai_endpoints() -> list[tuple[str, str, str]]:
@@ -337,7 +219,7 @@ AI_PERSONAL_QUOTA = {
 }
 AI_PERSONAL_USAGE = {"date": "", "count": 0}
 
-# 答案缓存：同题（跨班重复出现的测验题）零消耗；经账本 ans_cache 持久化
+# 答案缓存：同题（跨班重复出现的测验题）零消耗；仅本次进程使用
 AI_ANS_CACHE: dict[str, str] = {}
 AI_CACHE_MAX = 800
 _LAST_PERSONAL_REQUEST = None
@@ -472,6 +354,8 @@ def ai_answer(question: str, options: list[str], kind: str = "choice", *,
     frozen = [e for e in eps if _ep_frozen(_ep_id(e[0], e[2]))]
     ordered_eps = live + frozen
     for idx, (base, key, model) in enumerate(ordered_eps, 1):
+        if time.time() + 35 >= SHIFT_END:
+            return None
         ep = _ep_id(base, model)
         if _ep_frozen(ep):
             continue
@@ -560,6 +444,8 @@ def solve_quiz(page: Page, frame: Frame) -> bool:
     log(f"  章节测验：{n} 题")
     filled = 0
     for i in range(n):
+        if time.time() + 35 >= SHIFT_END:
+            return False
         q = timu.nth(i)
         try:
             title, kind = question_info(q)
@@ -605,7 +491,7 @@ def solve_quiz(page: Page, frame: Frame) -> bool:
             filled += 1
         except Exception as e:
             log(f"  Q{i+1} 填写失败: {str(e)[:80]}")
-    if filled != n or timu.count() != n:
+    if filled != n or timu.count() != n or time.time()+20 >= SHIFT_END:
         log(f"  测验未交：填 {filled} 跳 {n-filled}，未全部答完或题目已变化")
         return False
     try:
@@ -620,51 +506,9 @@ def solve_quiz(page: Page, frame: Frame) -> bool:
     return submitted
 
 
-def handle_pop_quiz(page: Page) -> None:
-    """视频弹题（.ans-videoquiz-opt）：AI 一次，失败点第一个。"""
-    for f in page.frames:
-        try:
-            quiz = f.locator(".ans-videoquiz-opt")
-            if not quiz.count():
-                continue
-            opts = [quiz.nth(i).inner_text().strip() for i in range(quiz.count())]
-            ans = ai_answer("视频弹出题目（题干未知，凭选项常识选）", opts)
-            idx = match_options(ans, opts) if ans else []
-            target = quiz.nth(idx[0] if idx else 0)
-            try:
-                target.locator("xpath=..").locator("label input").first.click(timeout=2000)
-            except Exception:
-                target.click(timeout=3000)
-            try:
-                f.locator(".ans-videoquiz-submit, [class*=videoquiz] button").first.click(timeout=2000)
-            except Exception:
-                pass
-            log("  视频弹题已处理")
-        except Exception:
-            continue
-
-
-# ---------------------------------------------------------------------------
-# 主流程
-# ---------------------------------------------------------------------------
-def scan_task_frames(page: Page) -> tuple[list[Frame], dict, list[Frame]]:
-    """枚举卡片页 iframe：全部 video / 测验 / PDF-PPT 课件 frame。
-
-    一个节点可含多个视频任务点——只刷第一个会让节点永不点亮、
-    反复重刷同一视频。PDF/PPT 在线课件实测使用 /ananas/modules/pdf/；
-    已批阅页也可能保留 .TiMu，按可答控件识别全部待交作业。"""
-    video_frames: list[Frame] = []
-    material_frames: list[Frame] = []
-    for f in page.frames:
-        try:
-            u = f.url
-            if re.search(r"/ananas/modules/pdf/", u, re.I):
-                material_frames.append(f)
-            elif "video" in u and f.locator("video").count():
-                video_frames.append(f)
-        except Exception:
-            continue
-    return video_frames, find_works(page.frames), material_frames
+def scan_task_frames(page: Page):
+    cards = media_cards(page)
+    return cards['video'], find_works(page.frames), cards['pdf']
 
 
 def solve_node_quizzes(page: Page, deadline_ts: float) -> tuple[int, int]:
@@ -711,168 +555,143 @@ def solve_node_quizzes(page: Page, deadline_ts: float) -> tuple[int, int]:
 
 
 def read_courseware(page: Page, frame: Frame, deadline_ts: float) -> bool | str:
-    """等待一个超星 PDF/PPT 在线课件加载，并滚动浏览可见页面。
-
-    课程平台实测 PDF 与 PPT 均嵌在 /ananas/modules/pdf/index.html，
-    viewer 以图片/文本呈现；这里只读加载内容，不播放视频或触碰测验。"""
-    if time.time() >= deadline_ts:
-        return "budget"
+    """优先浏览实际文档 iframe，不能把外层工具栏当作课件。"""
     try:
-        frame.wait_for_load_state("load", timeout=8000)
-    except Exception:
-        pass
-    try:
-        frame.wait_for_function(
-            "() => document.readyState === 'complete' && "
-            "(document.images.length === 0 || "
-            "Array.from(document.images).some(i => i.complete && i.naturalWidth > 0))",
-            timeout=8000)
-    except Exception:
-        pass
-    try:
-        info = frame.evaluate("""() => ({
-            text: (document.body?.innerText || '').trim(),
-            images: document.images.length,
-            loadedImages: Array.from(document.images).filter(i => i.complete && i.naturalWidth > 0).length,
-            height: Math.max(document.documentElement?.scrollHeight || 0, document.body?.scrollHeight || 0),
-            viewport: window.innerHeight || 1
-        })""")
-        if not info["text"] and not info["loadedImages"]:
-            log("  课件 viewer 未呈现可读内容")
-            return False
-        height = max(1, int(info["height"]))
-        viewport = max(1, int(info["viewport"]))
-        steps = min(20, max(1, (height + viewport - 1) // viewport))
-        for i in range(steps):
+        frame.frame_element().scroll_into_view_if_needed(timeout=3500)
+        for _ in range(12):
             if time.time() >= deadline_ts:
-                return "budget"
-            y = min(i * viewport, max(0, height - viewport))
-            frame.evaluate("y => window.scrollTo(0, y)", y)
-            page.wait_for_timeout(300)
-        page.wait_for_timeout(1200)
-        frame.evaluate("window.scrollTo(0, 0)")
-        return True
-    except Exception as e:
-        log(f"  课件 viewer 读取失败: {str(e)[:80]}")
+                return 'budget'
+            viewers = [f for f in frame.child_frames if '/screen/' in f.url
+                       and f.frame_element().is_visible()]
+            if viewers or not frame.locator('iframe').count():
+                break
+            page.wait_for_timeout(500)
+        if not viewers and frame.locator('iframe').count():
+            log('  未发现已加载的文档查看器')
+            return False
+        viewer = viewers[0] if viewers else frame
+        pos = 0
+        while time.time() < deadline_ts:
+            info = viewer.evaluate('''y => {
+                window.scrollTo(0,y);
+                const doc = document.scrollingElement || document.documentElement;
+                return [doc.scrollTop,doc.scrollHeight,innerHeight,document.images.length,
+                    [...document.images].filter(e=>e.complete && e.naturalWidth>0).length];
+            }''', pos)
+            top, height, viewport, images, loaded = info
+            if not viewport or not height or (not images and not viewer.locator('canvas').count()):
+                return False
+            page.wait_for_timeout(1000)
+            if top + viewport >= height - 2:
+                if viewer.evaluate('() => document.scrollingElement.scrollHeight') > height + 2:
+                    continue
+                log(f'  课件已浏览到底，图像加载 {loaded}/{images}')
+                page.wait_for_timeout(1800)
+                return bool(loaded or not images)
+            if pos and top < pos - viewport:
+                return False
+            pos = top + max(1, int(viewport * 0.9))
+        return 'budget'
+    except Exception as exc:
+        log(f'  文档查看器异常：{type(exc).__name__}')
         return False
 
 
-def run_course(page: Page, session: requests.Session, c: dict,
-               deadline_ts: float) -> dict:
-    """每轮重进章节页处理一个未完成节点，无论结果都重进刷新状态
-    （点节点后章节树 frame 会被 SPA 重建，复用旧引用必
-    Frame detached → 整门课中止）。死账节点本轮跳过，防死循环；
-    同一节点两轮无进度进展（stall）也跳过——疑似任务点不入账。"""
-    stat = {"course": c["name"], "videos": 0, "quizzes": 0,
-            "materials": 0, "left": 0,
-            "done_pt": None, "total_pt": None, "err": ""}
-    dead_kids: set[str] = set()
-    fail_counts: dict[str, int] = {}
+def process_node(page, stat, deadline):
+    for index, count in card_pages(page, deadline):
+        if time.time() >= deadline:
+            return
+        cards = media_cards(page)
+        log(f"  页签 {index}/{count} 待处理视频 {len(cards['video'])}、音频 {len(cards['audio'])}、文档 {len(cards['pdf'])}")
+        for kind in ('pdf', 'audio', 'video'):
+            for frame in cards[kind]:
+                if time.time() >= deadline:
+                    return
+                if kind == 'pdf':
+                    result = read_courseware(page, frame, deadline)
+                else:
+                    result = play_media(page, frame, kind, deadline, VIDEO_MAX_SEC)
+                if result == 'budget':
+                    return
+                if result:
+                    stat[{'pdf':'materials','video':'videos','audio':'audios'}[kind]] += 1
+                else:
+                    stat['issues']['媒体或文档未完成'] += 1
+        for f in page.frames:
+            if 'doHomeWorkNew' in f.url and not f.locator('.TiMu').count():
+                text = f.locator('body').inner_text(timeout=1500)
+                for label in ('教师未创建完成该测验', '已截止', '未开放', '已过期', '需本人验证'):
+                    if label in text:
+                        log(f'  {label}，跳过该测验')
+                        stat['issues'][label] += 1
+                        break
+        confirmed, total = solve_node_quizzes(page, deadline)
+        stat['quizzes'] += confirmed
+        if total > confirmed:
+            stat['issues']['测验未确认'] += total - confirmed
+
+
+def run_course(page: Page, session: requests.Session, c: dict, deadline_ts: float,
+               cursor: str = '', seen=None, slice_end=None) -> dict:
+    """按节点轮转，单个长任务允许用完本节点的实际时长。每个节点只尝试一次。"""
+    stat = {'course': c['name'], 'videos': 0, 'audios': 0, 'quizzes': 0,
+            'materials': 0, 'left': None, 'done_pt': None, 'total_pt': None,
+            'err': '', 'issues': Counter(), 'cursor': cursor, 'more': False}
+    if seen is None:
+        seen = set()
     last_kid = None
-    last_done = None
-    stall: dict[str, int] = {}
     try:
         while time.time() < deadline_ts:
-            course_url = course_stu_url(session, c)
-            for nav_attempt in range(2):
+            for attempt in range(2):
                 try:
-                    page.goto(course_url, timeout=60000)
-                    break
-                except Exception as nav_error:
-                    message = str(nav_error).lower()
-                    transient = any(token in message for token in (
-                        "timeout", "net::err_", "err_connection",
-                        "navigation interrupted",
-                    ))
-                    if nav_attempt or not transient:
+                    page.goto(course_stu_url(session, c), wait_until='domcontentloaded', timeout=45000)
+                    tree = goto_chapter_tree(page)
+                    if tree or any(f.get_by_text('暂无章节', exact=True).count() for f in page.frames):
+                        break
+                except Exception:
+                    if attempt:
                         raise
-                    log(f"[{c['name']}] 页面导航暂时失败，5 秒后重试一次")
-                    page.wait_for_timeout(5000)
-            page.wait_for_timeout(4000)
-            tree = goto_chapter_tree(page)
+                page.wait_for_timeout(2000)
             if tree is None:
-                log(f"[{c['name']}] 无章节内容，跳过")
-                stat["left"] = 0
+                if any(f.get_by_text('暂无章节', exact=True).count() for f in page.frames):
+                    stat['left'] = 0
+                else:
+                    stat['err'] = '未加载章节目录'
                 return stat
-            prog = parse_progress(tree)
-            if prog:
-                stat["done_pt"], stat["total_pt"] = prog
-                log(f"[{c['name']}] 任务点进度 {prog[0]}/{prog[1]}")
-            # stall 检测：同一节点上一轮处理过但进度未涨 → 疑似不入账
-            if (last_kid is not None and last_done is not None
-                    and prog and prog[0] == last_done):
-                stall[last_kid] = stall.get(last_kid, 0) + 1
-                if stall[last_kid] >= 2:
-                    log(f"  节点 {last_kid} 两轮无进度进展，疑似不入账，本轮跳过")
-                    dead_kids.add(last_kid)
-            last_kid, last_done = None, (prog[0] if prog else None)
+            progress = parse_progress(tree)
+            if progress:
+                stat['done_pt'], stat['total_pt'] = progress
+                log(f"[{c['name']}] 任务点进度 {progress[0]}/{progress[1]}")
             pending = unfinished_nodes(tree)
-            stat["left"] = len(pending)
-            nodes = [n for n in pending if n["kid"] not in dead_kids]
+            stat['left'] = len(pending)
+            if last_kid and any(n['kid'] == last_kid for n in pending):
+                stat['issues']['复查仍有待办的章节'] += 1
+            nodes = rotate_nodes(pending, stat['cursor'], seen)
             if not nodes:
-                log(f"[{c['name']}] 本轮无可刷任务点（全部完成或暂不可处理）")
                 return stat
-            log(f"[{c['name']}] 未完成节点 {len(nodes)} 个")
-            if time.time() > deadline_ts:
-                log("预算耗尽，退出本轮")
+            if slice_end and time.time() >= slice_end and last_kid:
+                stat['more'] = True
                 return stat
             node = nodes[0]
-            last_kid = node["kid"]
-            log(f"→ 节点 {node['title'][:30]}")
-            tree.locator(f'.chapter_item[id="cur{node["kid"]}"]').first.click()
-            page.wait_for_timeout(7000)
-            video_frames, quiz_frames, material_frames = scan_task_frames(page)
-            if not video_frames and not quiz_frames and not material_frames and not any(
-                    '/ananas/modules/audio/' in f.url or 'selectWorkQuestionYiPiYue' in f.url
-                    for f in page.frames):
-                # iframe 懒加载：最多再等 30s，每 6s 扫一次
-                for _ in range(5):
-                    page.wait_for_timeout(6000)
-                    video_frames, quiz_frames, material_frames = scan_task_frames(page)
-                    if video_frames or quiz_frames or material_frames:
-                        break
-            viewed_this_node = 0
-            for mf in material_frames:
-                viewed = read_courseware(page, mf, deadline_ts)
-                if viewed == "budget":
-                    log("预算将尽，退出本轮（课件下轮续看）")
-                    return stat
-                if viewed:
-                    stat["materials"] += 1
-                    viewed_this_node += 1
-            if viewed_this_node:
-                log(f"  课件已打开并浏览 {viewed_this_node} 份（PDF/PPT）")
-            if video_frames:
-                # 逐个刷完节点内全部视频任务点
-                for vf in video_frames:
-                    r = watch_video(page, deadline_ts, target_frame=vf)
-                    if r == "budget":
-                        log("预算将尽，退出本轮（下轮续刷）")
-                        return stat
-                    if r:
-                        stat["videos"] += 1
-                    else:
-                        n = fail_counts.get(node["kid"], 0) + 1
-                        fail_counts[node["kid"]] = n
-                        if n >= 2:
-                            log("  视频连续启动失败 2 次，记死账")
-                            dead_kids.add(node["kid"])
-                            break
-                    handle_pop_quiz(page)
-            # 英语课常有多份测验和独立音频任务。音频不计为测验或视频完成。
-            audios = sum('/ananas/modules/audio/' in f.url for f in page.frames)
-            reviewed = sum('selectWorkQuestionYiPiYue' in f.url for f in page.frames)
-            if audios or reviewed:
-                log(f"  本节点含音频 {audios} 张、已批阅测验 {reviewed} 份，音频需单独核对")
-            confirmed, total = solve_node_quizzes(page, deadline_ts)
-            stat["quizzes"] += confirmed
-            if total or audios or reviewed or (not video_frames and not viewed_this_node):
-                # 不因一份失败阻塞同页其他测验，也不在本班重复交卷。
-                dead_kids.add(node["kid"])
-    except Exception as e:
-        stat["err"] = str(e)[:120]
-        log(f"[{c['name']}] 异常: {stat['err']}")
+            last_kid = stat['cursor'] = node['kid']
+            seen.add(last_kid)
+            log(f"→ 节点 {node['title'][:30]}，本班候选 {len(nodes)} 个")
+            try:
+                tree.locator(f'.chapter_item[id="cur{last_kid}"]').first.click(timeout=6000)
+                page.wait_for_timeout(6500)
+                process_node(page, stat, deadline_ts)
+            except Exception as exc:
+                stat['issues']['章节页面异常'] += 1
+                log(f'  当前节点异常 {type(exc).__name__}，继续其他章节')
+    except Exception as exc:
+        stat['err'] = '课程访问失败 ' + type(exc).__name__
+        log(f"[{c['name']}] {stat['err']}")
     return stat
+
+
+def rotate_nodes(pending, cursor, seen):
+    offset = next((i+1 for i,n in enumerate(pending) if n['kid'] == cursor), 0)
+    return [n for n in pending[offset:] + pending[:offset] if n['kid'] not in seen]
 
 
 def main() -> None:
@@ -880,13 +699,14 @@ def main() -> None:
     # 本函数只负责执行（选课 → 刷课 → 记账）
     now = datetime.now(CST)
     rt = load_ledger()
-    # 跨班恢复 AI 调用控制状态：个人端点日配额（NIM/CA 省着用）+ 答案缓存
+    # 跨班恢复个人端点的每日配额
     # （同题跨班零消耗）——日期翻转时 _personal_allow 会自动清零配额
     AI_PERSONAL_USAGE.update(rt.get("nim_usage") or {})
-    AI_ANS_CACHE.update(rt.get("ans_cache") or {})
+    # 缓存只在本次运行内保留。
     iso = now.isoformat(timespec="seconds")
     force = force_enabled()
-    reason = gate(now, rt, force)
+    manual_all = os.getenv('MANUAL_ALL', '').lower() == 'true' and os.getenv('GITHUB_EVENT_NAME') == 'workflow_dispatch'
+    reason = None if manual_all else gate(now, rt, force)
     if reason:
         # 被门拒绝的班次不写账本：last_tick 恒指最近一次「真跑」的班。
         # 否则排队醒来的秒退班会刷新时钟，连锁吞掉后续正常班
@@ -902,23 +722,37 @@ def main() -> None:
     if not (user and pwd):
         print("缺少 CX_PHONE / CX_PASSWORD", file=sys.stderr)
         sys.exit(1)
-    deadline = shift_deadline(now)
+    global SHIFT_END
+    deadline = now.timestamp() + 330 * 60 if manual_all else shift_deadline(now)
+    SHIFT_END = deadline
+    if manual_all:
+        log('单次全课程手动运行，保持定时班次设置不变')
     session = build_session(user, pwd)
     courses = list_courses(session)
+    if not courses:
+        raise RuntimeError("未能加载课程清单，保留已有快照")
     # 人工优先级模式（data/course_priority.txt 可手动编辑）：权重>0 的课程
     # 按数字降序优先刷、0/负数暂停、未列出排尾；文件生效期间飞书静音
     priority = load_priority()
     ensure_priority_file(courses)
     silent = bool(priority)
-    todo = pick_courses(rt, courses, now, priority=priority or None)
+    todo = pick_courses({**rt, 'last_try': {}} if manual_all else rt, courses, now, priority=priority or None)
+    # 优先处理已知还有任务的班级，同名课程按班级 ID 分开。
+    def remaining(c):
+        row = rt['progress'].get(c['cid'] + c['clazz'], {})
+        return bool(row.get('total') and (row.get('done') or 0) < row['total'])
+    if manual_all:
+        todo.sort(key=lambda c: not remaining(c))
     if silent:
         log(f"优先级模式生效（{len(priority)} 门已定序）——本轮飞书通知静音")
     if only:
         todo = [c for c in todo if only in c["name"]]
     log(f"到期课程 {len(todo)}/{len(courses)} 门："
         + "、".join(c["name"][:10] for c in todo[:8]))
-    results = []
-    handled: set[str] = set()
+    results_by_key = {}
+    seen = defaultdict(set)
+    queue = deque(todo)
+    original = rt['progress'].copy()
     with sync_playwright() as p:
         b = p.chromium.launch(
             headless=True,
@@ -927,20 +761,32 @@ def main() -> None:
         ctx = b.new_context(user_agent=UA, viewport={"width": 1440, "height": 900})
         ctx.add_cookies(cookies_for_browser(session))
         page = ctx.new_page()
-        for c in todo:
-            if time.time() > deadline:
+        while queue:
+            c = queue.popleft()
+            if time.time() >= deadline - 20:
                 break
             k = c["cid"] + c["clazz"]
-            rt["last_try"][k] = iso
+            rt["last_try"][k] = datetime.now(CST).isoformat(timespec="seconds")
             # 刷前快照（账本旧值）：用于「新增完成」判定——只有从未完成
             # 跨越到完成的课才推，历史已完成的课不推
-            prev = rt["progress"].get(k) or {}
+            prev = original.get(k) or {}
             prev_done = prev.get("done")
             prev_left = prev.get("left")
-            stat = run_course(page, session, c, deadline)
-            stat["key"] = k
-            results.append(stat)
-            handled.add(k)
+            stat = run_course(page, session, c, deadline, rt.setdefault('cursor', {}).get(k,''),
+                              seen[k], time.time()+15*60)
+            rt['cursor'][k] = stat.pop('cursor')
+            if stat.pop('more'):
+                queue.append(c)
+            stat['key'] = k
+            old = results_by_key.get(k)
+            if old:
+                for field in ('audios','videos','materials','quizzes','issues'):
+                    stat[field] += old[field]
+            if stat['err'] and stat['total_pt'] is None:
+                last = rt['progress'].get(k, {})
+                stat.update(done_pt=last.get('done'), total_pt=last.get('total'), left=last.get('left'))
+            results_by_key[k] = stat
+            log(f"  本班已覆盖 {len(results_by_key)}/{len(courses)} 个班级，待轮转 {len(queue)}")
             if stat["err"]:
                 rt["errors"][k] = stat["err"]
             else:
@@ -959,14 +805,17 @@ def main() -> None:
                     and k not in rt["pushed"]):
                 if prev_done is None:
                     newly = (stat["videos"] > 0 or stat["quizzes"] > 0
-                             or stat["materials"] > 0)
+                             or stat["materials"] > 0 or stat["audios"] > 0)
                 else:
-                    newly = prev_done < stat["done_pt"] or (prev_left or 1) > 0
+                    newly = prev_done < stat["done_pt"] or (prev_left or 0) > 0
             if newly:
                 stat["newly_finished"] = True
+            rt['nim_usage'] = dict(AI_PERSONAL_USAGE)
+            rt.pop('ans_cache', None)
+            save_ledger(rt)
         b.close()
     # 看板快照（全量：本轮结果 + 账本 progress 合并；未到期的课按账本显示）
-    results_by_key = {r["key"]: r for r in results}
+    results = list(results_by_key.values())
     snap_courses = []
     for c in courses:
         k = c["cid"] + c["clazz"]
@@ -981,14 +830,14 @@ def main() -> None:
                                  "total_pt": prog.get("total"),
                                  "err": "" if prog else "本轮预算未及"})
     snap = {
-        "updated_at": now.strftime("%Y-%m-%d %H:%M"),
+        "updated_at": datetime.now(CST).strftime("%Y-%m-%d %H:%M"),
+        "audios": sum(r["audios"] for r in results),
         "videos": sum(r["videos"] for r in results),
         "quizzes": sum(r["quizzes"] for r in results),
         "materials": sum(r["materials"] for r in results),
         # finished 字段被 update_readme.py 渲染依赖，改快照结构须同步检查
         "finished": sum(1 for r in results
-                        if r["left"] == 0 and
-                        (r["videos"] or r["quizzes"] or r["materials"])),
+                        if r.get('newly_finished')),
         "courses": snap_courses,
     }
     os.makedirs("data", exist_ok=True)
@@ -1005,6 +854,8 @@ def main() -> None:
         prog = (f"，总进度 {r['done_pt']}/{r['total_pt']}"
                 if r.get("total_pt") is not None else "")
         inc = []
+        if r.get("audios"):
+            inc.append(f"音频 {r['audios']} 个")
         if r["videos"]:
             inc.append(f"本轮视频 {r['videos']} 个")
         if r["quizzes"]:
@@ -1034,11 +885,11 @@ def main() -> None:
         log(f"待推内容 {len(msgs)} 条 → {PUSH_FILE}")
     else:
         log("常规成功静默轮，无待推内容")
-    log(f"本轮: 视频 {snap['videos']} 测验 {snap['quizzes']} 课件 {snap['materials']}，"
+    log(f"本轮: 音频 {snap['audios']} 视频 {snap['videos']} 测验 {snap['quizzes']} 课件 {snap['materials']}，"
         f"处理 {len(results)}/{len(courses)} 门")
-    # AI 调用控制状态落账：日配额计数 + 答案缓存（跨班复用，同题零消耗）
+    # AI 调用控制状态落账：日配额计数 + 临时缓存不落盘
     rt["nim_usage"] = dict(AI_PERSONAL_USAGE)
-    rt["ans_cache"] = dict(AI_ANS_CACHE)
+    rt.pop("ans_cache", None)  # 不把答案写入公开仓库
     save_ledger(rt)
 
 
