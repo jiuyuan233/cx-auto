@@ -21,7 +21,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict, deque
-from course_cards import card_pages, media_cards, play_media
+from course_cards import card_pages, media_cards, play_media, chapter_wrapper
 from html import unescape
 import base64
 import hashlib
@@ -37,7 +37,7 @@ from urllib.parse import parse_qs
 import requests
 from playwright.sync_api import Frame, Page, sync_playwright
 
-from quiz_ui import (editors, fill_text, find_works, has_receipt, options, question_info,
+from quiz_ui import (chapter_quiz, editors, fill_text, find_works, has_receipt, options, question_info,
                      quiz_diagnostic, reading_parts, select_options, submit_button, submit_quiz)
 from scheduler import (CST, ensure_priority_file, force_enabled, admission, execution_cutoff,
                        discovery_only, is_new, platform_allowed, on_actions,
@@ -436,6 +436,8 @@ def match_options(answer: str, options: list[str]) -> list[int]:
 
 def solve_quiz(page: Page, frame: Frame) -> bool:
     """仅全卷填写后交卷；返回值只代表页面已确认，不代表尝试次数。"""
+    if not chapter_quiz(frame):
+        return False
     timu = frame.locator(".TiMu:visible")
     n = timu.count()
     if not n:
@@ -525,7 +527,7 @@ def solve_node_quizzes(page: Page, deadline_ts: float) -> tuple[int, int]:
     """按作业编号处理每份测验；提交会重建 iframe，每份操作前重新定位。"""
     # 实测每个 work 包装页只有一份作业，等待各自加载完成后再确定名单。
     for _ in range(8):
-        wrappers = [f for f in page.frames if '/ananas/modules/work/' in f.url]
+        wrappers = [f for f in page.frames if chapter_wrapper(f)]
         ready = 0
         for wrapper in wrappers:
             try:
@@ -660,8 +662,8 @@ def process_node(page, stat, deadline):
         if time.time() >= deadline:
             return
         cards = media_cards(page, stat['issues'])
-        log(f"  页签 {index}/{count} 待处理视频 {len(cards['video'])}、音频 {len(cards['audio'])}、文档 {len(cards['pdf'])}、图文 {len(cards['reading'])}")
-        for kind in ('pdf', 'reading', 'audio', 'video'):
+        log(f"  页签 {index}/{count} 待处理视频 {len(cards['video'])}、文档 {len(cards['pdf'])}、图文 {len(cards['reading'])}")
+        for kind in ('pdf', 'reading', 'video'):
             for frame in cards[kind]:
                 if time.time() >= deadline:
                     return
@@ -682,7 +684,7 @@ def process_node(page, stat, deadline):
                 else:
                     stat['issues']['媒体或文档未完成'] += 1
         for f in page.frames:
-            if 'doHomeWorkNew' in f.url and not f.locator('.TiMu').count():
+            if chapter_wrapper(f.parent_frame) and 'doHomeWorkNew' in f.url and not f.locator('.TiMu').count():
                 text = f.locator('body').inner_text(timeout=1500)
                 for label in ('教师未创建完成该测验', '已截止', '未开放', '已过期', '需本人验证'):
                     if label in text:
@@ -693,37 +695,6 @@ def process_node(page, stat, deadline):
         stat['quizzes'] += confirmed
         if total > confirmed:
             stat['issues']['测验未确认'] += total - confirmed
-
-
-def check_assignments(page, issues):
-    """只读作业列表。按实际作业行判断，排除顶部筛选器和已提交待批阅项。"""
-    tab = page.get_by_text('作业', exact=True).first
-    if not tab.count() or not tab.is_visible():
-        return
-    tab.click(timeout=3500)
-    for _ in range(12):
-        page.wait_for_timeout(400)
-        work = next((f for f in page.frames if '/mooc2/work/list' in f.url), None)
-        if not work:
-            continue
-        rows = work.locator('li[onclick*=goTask]:visible')
-        if not rows.count() and not work.get_by_text('暂无作业', exact=True).count():
-            continue
-        for row in rows.all():
-            state, title, remaining = row.evaluate("""e=>[
-                e.querySelector('.status')?.innerText.trim() || '',
-                e.querySelector('.overHidden2')?.innerText.trim() || '',
-                !!e.querySelector('.time.notOver')]""", timeout=1000)
-            if state not in ('未交','未提交','待提交','未完成','待完成','待做','进行中'):
-                continue
-            if re.search('口语|录音|录制|上传视频|朗读|面试|实践报告', title):
-                issues['独立作业需本人参与'] += 1
-            elif remaining:
-                issues['限时独立作业待处理'] += 1
-            else:
-                issues['独立作业未交，需核实补交权限'] += 1
-        return
-    issues['作业列表加载未确认'] += 1
 
 
 def run_course(page: Page, session: requests.Session, c: dict, deadline_ts: float,
@@ -740,11 +711,6 @@ def run_course(page: Page, session: requests.Session, c: dict, deadline_ts: floa
             for attempt in range(2):
                 try:
                     page.goto(course_stu_url(session, c), wait_until='domcontentloaded', timeout=45000)
-                    if not seen and not attempt and time.time() < deadline_ts - 30:
-                        try:
-                            check_assignments(page, stat['issues'])
-                        except Exception:
-                            stat['issues']['作业列表加载未确认'] += 1
                     tree = goto_chapter_tree(page)
                     if tree or any(f.get_by_text('暂无章节', exact=True).count() for f in page.frames):
                         break

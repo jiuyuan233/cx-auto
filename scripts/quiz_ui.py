@@ -6,6 +6,7 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import Error, Frame, Locator, Page
+from course_cards import chapter_wrapper
 
 WORK_URL = re.compile(r'/work/|doHomeWorkNew', re.I)
 SUBMIT = ':is(a,button,input):is(.btnSubmit,[onclick*="btnBlueSubmit"]):visible'
@@ -55,12 +56,29 @@ def work_key(f: Frame):
     return f
 
 
+def chapter_quiz(frame):
+    """仅接受章节任务卡中的配套测验，独立作业或需个人创作的任务一律跳过。"""
+    if urlsplit(frame.url).path.lower() not in ('/mooc-ans/work/dohomeworknew', '/work/dohomeworknew'):
+        return False
+    if not chapter_wrapper(frame.parent_frame):
+        return False
+    try:
+        return not frame.evaluate("""() => {
+            const title = [document.title, ...Array.from(document.querySelectorAll(
+                'h1,h2,.workTitle,.work-title,.mark_title,.Zy_TItle,.firstUlList'), e => e.innerText)].join(' ');
+            return /口语测试|口语作业|口语考试|本人录制|上传录音|录音作答|上传视频|个人作业|实践报告|手写作业|提交附件|上传附件|请朗读|请录音/.test(title)
+                || !!document.querySelector('.TiMu input[type=file]:not(.edui-editor input),.TiMu .recordAudio');
+        }""")
+    except Error:
+        return False
+
+
 def find_works(frames: list[Frame]) -> dict:
     """同一章节可有多份作业，已批阅页也有 .TiMu，绝不能作为待交页。"""
     works = {}
     for f in frames:
         path = urlsplit(f.url).path
-        if '/exam-ans/' in path.lower() or not WORK_URL.search(path) or 'selectworkquestionyipiyue' in path.lower():
+        if not chapter_quiz(f):
             continue
         try:
             if (f.locator('.TiMu:visible').count() and not has_receipt(f)
@@ -240,6 +258,8 @@ def _confirm(f: Frame) -> Locator | None:
 
 def submit_quiz(page: Page, frame: Frame, timeout: float = 12) -> bool:
     """点击一次主按钮、至多一次弹窗，等待目标 work 内的提交回执。"""
+    if not chapter_quiz(frame):
+        return False
     for _ in range(10):
         btn = submit_button(frame)
         if btn is not None:
@@ -256,6 +276,8 @@ def submit_quiz(page: Page, frame: Frame, timeout: float = 12) -> bool:
     # 限定到原 iframe 的宿主，不能用别的已完成作业作为本次回执。
     siblings = set(page.frames)
     parent = frame.parent_frame
+    if not chapter_quiz(frame):
+        return False
     btn.click(timeout=4000)
     deadline = time.monotonic() + timeout
     confirmed = False

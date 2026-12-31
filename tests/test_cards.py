@@ -38,10 +38,11 @@ class CardTests(unittest.TestCase):
         self.assertEqual(self.page.locator('.active').inner_text(), '2')
 
     def test_skip_finished_and_optional(self):
+        self.page.goto('https://test.invalid/mooc-ans/knowledge/cards')
         self.page.set_content(''.join(f'<div class="ans-attach-ct {cls}">{icon}<iframe src="https://test.invalid/ananas/modules/{kind}/index.html"></iframe></div>' for cls,icon,kind in (
             ('ans-job-finished','<i class=ans-job-icon></i>','video'), ('','','video'),
             ('','<i class=ans-job-icon></i>','audio'), ('','<i class=ans-job-icon></i>','pdf'))))
-        self.assertEqual({k:len(v) for k,v in cc.media_cards(self.page).items()}, {'video':0,'audio':1,'pdf':1,'reading':0})
+        self.assertEqual({k:len(v) for k,v in cc.media_cards(self.page).items()}, {'video':0,'audio':0,'pdf':1,'reading':0})
 
     def test_real_audio_end(self):
         buf = io.BytesIO()
@@ -82,12 +83,13 @@ class CardTests(unittest.TestCase):
 
     def test_reading_and_unknown_tasks(self):
         from collections import Counter
+        self.page.goto('https://test.invalid/mooc-ans/knowledge/cards')
         self.page.set_content(''.join(f'<div class="ans-attach-ct"><i class=ans-job-icon></i><iframe src="https://test.invalid/ananas/modules/{kind}/index.html"></iframe></div>' for kind in ['article','ebook','ppt','insertbbs','survey','custom']))
         issues=Counter()
         cards=cc.media_cards(self.page,issues)
         self.assertEqual(len(cards['reading']),2)
         self.assertEqual(len(cards['pdf']),1)
-        self.assertEqual(sum(issues.values()),3)
+        self.assertFalse(issues)
         frame=cards['reading'][0]
         frame.set_content('<article style="height:900px">'+('正文'*50)+'</article>')
         with patch.object(self.page,'wait_for_timeout'):
@@ -98,13 +100,8 @@ class CardTests(unittest.TestCase):
         self.page.set_content('<div title="甲" id="cur1" class="chapter_item active"></div><div id="cur2" class="chapter_item"><i class="icon_yiwanc"></i></div>')
         self.assertEqual(w.unfinished_nodes(self.page.main_frame),[{'kid':'1','title':'甲'}])
 
-    def test_independent_assignment_rows(self):
-        from collections import Counter
-        self.page.set_content('<button>作业</button><iframe src="https://test.invalid/mooc2/work/list"></iframe>')
-        f=self.page.frames[1]
-        f.set_content('<div>未完成</div>'+''.join(f'<li onclick="goTask()"><p class=overHidden2>{title}</p><p class=status>{state}</p>{timer}</li>' for title,state,timer in [('口语测试','未交',''),('甲','未交',''),('乙','待批阅',''),('丙','未提交','<div class="time notOver"></div>')]))
-        issues=Counter()
-        w.check_assignments(self.page,issues)
-        self.assertEqual(sum(issues.values()),3)
-        self.assertEqual(issues['独立作业需本人参与'],1)
-        self.assertEqual(issues['限时独立作业待处理'],1)
+    def test_outside_chapter_ignored(self):
+        self.page.goto('https://test.invalid/mooc2/work/list')
+        self.page.set_content('<div class="ans-attach-ct"><i class=ans-job-icon></i><iframe src="https://test.invalid/ananas/modules/video/index.html"></iframe></div>')
+        self.assertFalse(any(cc.media_cards(self.page).values()))
+        self.assertFalse(hasattr(w,'check_assignments'))

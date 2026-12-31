@@ -26,28 +26,29 @@ def card_pages(page, deadline):
 
 def pending_card(frame):
     """卡片容器的完成类比图标 aria-label 更可靠，后者在真实页面会滞后。"""
-    if not frame.parent_frame:
-        return True
+    if not frame.parent_frame or not urlsplit(frame.parent_frame.url).path.rstrip('/').endswith('/knowledge/cards'):
+        return False
     try:
         owner = frame.frame_element()
         return owner.evaluate('''e => {
             const card = e.closest('.ans-attach-ct');
-            if (!card) return true;
+            if (!card) return false;
             return !!card.querySelector('.ans-job-icon') && !card.classList.contains('ans-job-finished');
         }''')
     except Error:
         return False
 
 
+def chapter_wrapper(frame):
+    return bool(frame and '/ananas/modules/work/' in urlsplit(frame.url).path.lower()
+                and pending_card(frame))
+
+
 MODULES = {
-    'video': 'video', 'insertvideo': 'video', 'audio': 'audio', 'insertaudio': 'audio',
+    'video': 'video', 'insertvideo': 'video',
     'pdf': 'pdf', 'ppt': 'pdf', 'document': 'pdf', 'doc': 'pdf', 'office': 'pdf',
     'read': 'reading', 'reading': 'reading', 'book': 'reading', 'ebook': 'reading',
     'article': 'reading', 'text': 'reading', 'image': 'reading', 'picture': 'reading',
-    'insertbbs': '讨论需本人参与', 'bbs': '讨论需本人参与', 'discussion': '讨论需本人参与',
-    'live': '直播需本人参与', 'exam': '考试需本人完成', 'questionnaire': '问卷需本人确认',
-    'survey': '问卷需本人确认', 'vote': '投票需本人确认', 'sign': '签到需本人参与',
-    'work': 'work', 'quiz': 'work', 'homework': 'work',
 }
 
 
@@ -59,13 +60,8 @@ def media_cards(page, issues=None):
             continue
         module = path.split('/ananas/modules/', 1)[1].split('/')[0]
         kind = MODULES.get(module)
-        if kind == 'work' or not pending_card(frame):
-            continue
-        if kind in cards:
+        if kind in cards and pending_card(frame):
             cards[kind].append(frame)
-        elif issues is not None:
-            safe_name = module if module.isascii() and module.isalnum() and len(module) <= 24 else 'other'
-            issues[kind or f'待识别任务模块 {safe_name}'] += 1
     return cards
 
 

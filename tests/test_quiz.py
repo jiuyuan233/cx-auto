@@ -38,11 +38,39 @@ class BrowserTest(unittest.TestCase):
         self.page = self.browser.new_page()
         self.addCleanup(self.page.close)
         self.page.route('**/*', lambda r: r.fulfill(body='<body></body>', content_type='text/html'))
-        self.page.set_content('<iframe src="https://test.invalid/work/doHomeWorkNew"></iframe>')
-        self.frame = self.page.frames[1]
+        self.page.goto('https://test.invalid/mooc-ans/knowledge/cards')
+        self.frame = self.make_works(['doHomeWorkNew'])[0]
         ai = patch.object(watcher, 'ai_answer', return_value='B')
         self.answer = ai.start()
         self.addCleanup(ai.stop)
+
+    def make_works(self, paths):
+        self.page.set_content(''.join('<div class="ans-attach-ct"><i class="ans-job-icon"></i>'
+            '<iframe src="https://test.invalid/ananas/modules/work/index.html"></iframe></div>' for _ in paths))
+        frames = []
+        for wrapper,path in zip(self.page.main_frame.child_frames,paths):
+            wrapper.set_content(f'<iframe src="https://test.invalid/mooc-ans/work/{path}"></iframe>')
+            frames.append(wrapper.child_frames[0])
+        return frames
+
+    def test_standalone_and_personal_never_touched(self):
+        self.assertFalse(self.solve('<h1>口语测试</h1>'+CHOICE+BUTTON))
+        self.assertFalse(self.frame.evaluate('window.n'))
+        self.page.set_content('<iframe src="https://test.invalid/mooc-ans/work/doHomeWorkNew"></iframe>')
+        standalone=self.page.frames[1]
+        standalone.set_content(CHOICE+BUTTON)
+        self.assertFalse(watcher.solve_quiz(self.page, standalone))
+        self.assertFalse(ui.submit_quiz(self.page, standalone))
+        self.assertFalse(standalone.evaluate('window.n'))
+        self.answer.assert_not_called()
+
+    def test_non_task_and_finished_work(self):
+        self.frame.set_content(CHOICE+BUTTON)
+        self.page.locator('.ans-attach-ct').evaluate("el=>el.classList.add('ans-job-finished')")
+        self.assertFalse(ui.find_works(self.page.frames))
+        self.page.locator('.ans-attach-ct').evaluate("el=>{el.classList.remove('ans-job-finished');el.querySelector('i').remove()}")
+        self.assertFalse(ui.find_works(self.page.frames))
+        self.answer.assert_not_called()
 
     def solve(self, html):
         self.frame.set_content(html)
@@ -68,8 +96,8 @@ class BrowserTest(unittest.TestCase):
         self.page.evaluate('''() => {document.body.insertAdjacentHTML('beforeend',
             `<div role=dialog hidden>是否交卷？<button onclick="setTimeout(()=>window.done=true,300)">确定</button></div>`);
             window.addEventListener('message',()=>document.querySelector('[role=dialog]').hidden=false);
-            setInterval(()=>{if (window.done) window.frames[0].postMessage('ok','*')},100)}''')
-        self.assertTrue(self.solve(CHOICE + '''<button onclick="parent.postMessage('ask','*')">提交作业</button>
+            setInterval(()=>{if (window.done) window.frames[0].frames[0].postMessage('ok','*')},100)}''')
+        self.assertTrue(self.solve(CHOICE + '''<button onclick="top.postMessage('ask','*')">提交作业</button>
             <script>onmessage=()=>document.body.innerHTML='已交卷'</script>'''))
 
     def test_multi_blank_rich_text_and_plain_input(self):
@@ -111,8 +139,7 @@ class BrowserTest(unittest.TestCase):
         self.assertEqual(self.frame.evaluate('window.n'), 1)
 
     def test_prefers_editable_frame_not_last_result(self):
-        self.page.set_content('<iframe src="https://test.invalid/work/a"></iframe><iframe src="https://test.invalid/work/view"></iframe>')
-        first, last = self.page.frames[1:]
+        first, last = self.make_works(['doHomeWorkNew','selectWorkQuestionYiPiYue'])
         first.set_content(CHOICE + BUTTON)
         last.set_content(CHOICE + '<div>已完成</div>')
         self.assertEqual(list(watcher.scan_task_frames(self.page)[1].values()), [first])
@@ -121,15 +148,14 @@ class BrowserTest(unittest.TestCase):
 
 
     def test_multiple_works_skip_review_and_duplicate(self):
-        self.page.set_content(''.join(f'<iframe src="https://test.invalid/mooc-ans/work/{url}"></iframe>'
-            for url in ('doHomeWorkNew?workId=1', 'selectWorkQuestionYiPiYue',
-                        'doHomeWorkNew?workId=2', 'doHomeWorkNew?workId=2&enc=other')))
-        for frame in self.page.frames[1:]:
+        works=self.make_works(['doHomeWorkNew?workId=1', 'selectWorkQuestionYiPiYue',
+                               'doHomeWorkNew?workId=2', 'doHomeWorkNew?workId=2&enc=other'])
+        for frame in works:
             frame.set_content(CHOICE + BUTTON)
         self.answer.side_effect = [None, 'B']
         self.assertEqual(watcher.solve_node_quizzes(self.page, float('inf')), (1, 2))
         self.assertEqual(self.answer.call_count, 2)
-        self.assertEqual([f.evaluate('window.n || 0') for f in self.page.frames[1:]], [0, 0, 1, 0])
+        self.assertEqual([f.evaluate('window.n || 0') for f in works], [0, 0, 1, 0])
 
     def test_seven_collapsed_ueditors(self):
         self.answer.return_value = 'a|b|c|d|e|f|g'
