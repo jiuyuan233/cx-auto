@@ -15,7 +15,7 @@
 答题选择器（依据 ocs.user.js）：
 - 题干 .Zy_TItle .clearfix / .firstUlList / .secondUlList
 - 选项可点击元素为 ul li 本地实证（label 超时）；题型 input[id^="answertype"]
-- 题型映射：0=单选 1=多选 3=判断，[2,4..10]=填空
+- 题型映射：0=单选 1=多选 3=判断 2=填空；缺编号时读题干标签
 - 弹题 .ans-videoquiz-opt label
 """
 from __future__ import annotations
@@ -34,6 +34,8 @@ from urllib.parse import parse_qs
 import requests
 from playwright.sync_api import Frame, Page, sync_playwright
 
+from quiz_ui import (editors, fill_text, find_work, has_receipt, options, question_info,
+                     quiz_diagnostic, select_options, submit_button, submit_quiz)
 from scheduler import (CST, ensure_priority_file, force_enabled, gate,
                        load_ledger, load_priority, pick_courses,
                        save_ledger, shift_deadline)
@@ -46,8 +48,6 @@ PUSH_FILE = "/tmp/push-message.txt"
 VIDEO_MAX_SEC = int(os.environ.get("VIDEO_MAX_SEC", "7200"))
 WATCH_INTERVAL = 30
 PER_VIDEO_POLL = 15
-
-_type_map = {0: "single", 1: "multiple", 3: "judgement"}
 
 
 def log(msg: str) -> None:
@@ -340,6 +340,18 @@ AI_PERSONAL_USAGE = {"date": "", "count": 0}
 # 答案缓存：同题（跨班重复出现的测验题）零消耗；经账本 ans_cache 持久化
 AI_ANS_CACHE: dict[str, str] = {}
 AI_CACHE_MAX = 800
+_LAST_PERSONAL_REQUEST = None
+
+
+def _pace_personal(base: str) -> None:
+    """个人 API 调用按请求起始时间至少间隔 6.1 秒，包括失败重试。"""
+    global _LAST_PERSONAL_REQUEST
+    if any(host in base for host in AI_PERSONAL_QUOTA):
+        if _LAST_PERSONAL_REQUEST is not None:
+            remaining = 6.1 - (time.monotonic() - _LAST_PERSONAL_REQUEST)
+            if remaining > 0:
+                time.sleep(remaining)
+        _LAST_PERSONAL_REQUEST = time.monotonic()
 
 
 # 熔断：死车道快速止损，后续题目直达活端点。
@@ -414,17 +426,31 @@ def _personal_charge(base: str, now: datetime) -> None:
 
 
 def _cache_key(question: str, options: list[str], kind: str) -> str:
-    raw = question + "|" + "|".join(options) + "|" + kind
+    # 旧缓存包含推理片段，使用新版本键，避免把旧值当作填空/简答正文。
+    raw = "final-v2|" + question + "|" + "|".join(options) + "|" + kind
     return hashlib.md5(raw.encode("utf-8")).hexdigest()
 
 
-def ai_answer(question: str, options: list[str], kind: str = "choice") -> str | None:
+def ai_answer(question: str, options: list[str], kind: str = "choice", *,
+              blanks: int = 0) -> str | None:
     """返回答案文本；多端点按序 failover，全部失败返回 None。
-    kind：choice=选择/判断（带选项）；blank=填空（答案精确、多空用 | 分隔）；
+    kind：choice/single/multiple=选择/判断（带选项）；blank=填空（答案精确、多空用 | 分隔）；
     short=简答（2-3 句）。缓存命中直接返回（同题零消耗）；连续失败端点
     熔断跳过；NIM 个人 key 端点受日配额保险丝保护。"""
+    def usable(text: str) -> bool:
+        if options:
+            picks = match_options(text, options)
+            return bool(picks) and (kind != "single" or len(picks) == 1)
+        if blanks:
+            parts = [part.strip() for part in text.split("|")]
+            return len(parts) == blanks and all(parts)
+        return True
+
     ck = _cache_key(question, options, kind)
     hit = AI_ANS_CACHE.get(ck)
+    if hit and not usable(hit):
+        AI_ANS_CACHE.pop(ck, None)
+        hit = None
     if hit:
         log("  AI 缓存命中（同题零消耗）")
         return hit
@@ -455,6 +481,7 @@ def ai_answer(question: str, options: list[str], kind: str = "choice") -> str | 
         r = None
         try:
             headers = {"Authorization": f"Bearer {key}"} if key else {}
+            _pace_personal(base)
             r = requests.post(f"{base}/chat/completions", timeout=25, json={
                 "model": model,
                 "messages": [{"role": "user", "content": prompt}],
@@ -467,21 +494,16 @@ def ai_answer(question: str, options: list[str], kind: str = "choice") -> str | 
             data = r.json()
             msg = data["choices"][0]["message"]
             text = (msg.get("content") or "").strip()
-            if not text:
-                # content 未轮到/为空而思考字段有内容：取思考尾部兜底。
-                # 兼容两种字段名：reasoning（dsh/OVH Qwen3.6 系）与
-                # reasoning_content（NIM/DeepSeek 系）
-                think = (msg.get("reasoning") or msg.get("reasoning_content")
-                         or "").strip()
-                if think:
-                    tail = think.splitlines()[-1].strip()
-                    if tail:
-                        text = tail
+            # reasoning 是未完成的推理，不能当成最终答案写入或缓存。
+            if text and not usable(text):
+                log(f"  AI 端点{idx} 答案格式不符，尝试下一端点")
+                _personal_charge(base, now)
+                continue
             if text:
                 _ep_ok(ep)
                 _personal_charge(base, now)
                 host = base.split("//")[-1].split("/")[0]
-                log(f"  AI 端点{idx} 成功（{host}×{model}）：{text[:24]}")
+                log(f"  AI 端点{idx} 成功（{host}×{model}）")
                 AI_ANS_CACHE[ck] = text
                 while len(AI_ANS_CACHE) > AI_CACHE_MAX:
                     AI_ANS_CACHE.pop(next(iter(AI_ANS_CACHE)))
@@ -501,185 +523,90 @@ def ai_answer(question: str, options: list[str], kind: str = "choice") -> str | 
 
 
 def match_options(answer: str, options: list[str]) -> list[int]:
-    """AI 答案 → 选项下标（字母/文本模糊匹配）。"""
-    ans = answer.strip()
-    picks: list[int] = []
-    if re.fullmatch(r"[A-Za-z](\s*,\s*[A-Za-z])*", ans):
-        for ch in re.findall(r"[A-Za-z]", ans):
-            idx = ord(ch.upper()) - 65
-            if 0 <= idx < len(options):
-                picks.append(idx)
-        if picks:
+    """仅接受确定的字母组合或选项原文，不从推理片段里猜答案。"""
+    ans = re.sub(r"^(?:正确)?答案\s*(?:是|为|[:：])?\s*", "", answer.replace("**", "").strip())
+    ans = ans.strip(" \t\n。.")
+    if not ans:
+        return []
+    if ans in options:
+        return [options.index(ans)]
+    if re.fullmatch(r"[A-Za-z](?:[\s,，、;；]*[A-Za-z])*", ans):
+        picks = [ord(ch) - 65 for ch in re.findall("[A-Z]", ans.upper())]
+        if len(set(picks)) == len(picks) and max(picks) < len(options):
             return picks
-    for i, o in enumerate(options):
-        if o and (o in ans or ans in o):
-            picks.append(i)
-    if not picks:  # 判断题兜底：对/错关键词
-        pos = any(k in ans for k in ("对", "正确", "√", "是"))
-        neg = any(k in ans for k in ("错", "错误", "×", "否"))
-        if pos and not neg and len(options) >= 2:
-            picks = [0] if any(k in options[0] for k in ("对", "正确", "√")) else [1]
-        elif neg and not pos and len(options) >= 2:
-            picks = [1] if any(k in options[0] for k in ("对", "正确", "√")) else [0]
-    return picks
+    for group in (("对", "正确", "√", "是", "true"), ("错", "错误", "×", "否", "false")):
+        if ans.lower() in group:
+            return [i for i, o in enumerate(options) if o.lower() in group]
+    return []
 
 
-# ---------------------------------------------------------------------------
-# 章节测验答题（选择器依据 ocs.user.js:19468-19544）
-# ---------------------------------------------------------------------------
-def solve_quiz(page: Page, frame: Frame) -> str:
-    """对含 .TiMu 的 work frame 答题。返回结果摘要。"""
-    timu = frame.locator(".TiMu")
+def solve_quiz(page: Page, frame: Frame) -> bool:
+    """仅全卷填写后交卷；返回值只代表页面已确认，不代表尝试次数。"""
+    timu = frame.locator(".TiMu:visible")
     n = timu.count()
     if not n:
-        return "无题目"
+        return False
+    # 只读结果页也有 .TiMu 和题干。等待异步按钮，没入口就不再请求 AI。
+    if has_receipt(frame):
+        log("  测验页已有完成标记，跳过，不重复提交")
+        return False
+    for _ in range(8):
+        if submit_button(frame, allow_disabled=True) is not None:
+            break
+        page.wait_for_timeout(400)
+    else:
+        log(f"  发现 {n} 题但无可用提交入口（可能是只读页），未作答。{quiz_diagnostic(frame)}")
+        return False
     log(f"  章节测验：{n} 题")
-    filled = skipped = 0
+    filled = 0
     for i in range(n):
         q = timu.nth(i)
         try:
-            title = (q.locator(".Zy_TItle .clearfix").first
-                     .inner_text(timeout=4000).strip())
-        except Exception:
-            try:
-                title = q.locator(".firstUlList").first.inner_text(timeout=3000).strip()
-            except Exception:
-                skipped += 1
+            title, kind = question_info(q)
+            log(f"  Q{i+1}[{kind}]")
+            if not title or kind == "?":
+                log("  未识别题干或题型")
                 continue
-        title = re.sub(r"^\d+[。、.]\s*", "", title)
-        title = re.sub(r"（\d+\.\d+分?）?", "", title).strip()
-        try:
-            ttype = int(q.locator('input[id^="answertype"]').first
-                        .evaluate("el => el.value"))
-        except Exception:
-            ttype = -1
-        # 选项文本
-        opts: list[str] = []
-        opt_loc = q.locator("ul li .after, ul li label:not(.before)")
-        for j in range(opt_loc.count()):
-            t = opt_loc.nth(j).inner_text().strip()
-            t = re.sub(r"^[A-Za-z][.、．]\s*", "", t)
-            if t:
-                opts.append(t)
-        kind = _type_map.get(ttype, "completion" if ttype in (2, 4, 5, 6, 7, 8, 9, 10) else "?")
-        log(f"  Q{i + 1}[{kind}] {title[:40]}")
-        ans = ai_answer(title, opts if kind != "completion" else [],
-                        kind="blank" if kind == "completion" else "short")
-        if not ans:
-            skipped += 1
-            continue
-        try:
             if kind in ("single", "multiple", "judgement"):
-                picks = match_options(ans, opts)
-                if not picks:
-                    skipped += 1
+                rows, opts = options(q)
+                if len(opts) < 2:
+                    log("  未找到足够的可选项")
                     continue
-                lis = q.locator("ul li")
-                for p in picks:
-                    if p < lis.count():
-                        # 本地实证 2026-12-07：点击 li 本身可选中（li 内
-                        # label 有 before 修饰层，直接点 label 超时）
-                        li = lis.nth(p)
-                        li.click(timeout=4000)
-                        page.wait_for_timeout(300)
-                filled += 1
-            elif kind == "completion":
-                # 2026-12-14 修复（Run#128 诊断）：隐藏 textarea 的 fill 会
-                # 30 秒超时并中断整题处理，把真正的 UEditor 通道堵死——
-                # 现按可见性选通道、短超时、每通道独立容错
-                filled_now = False
-                tas = q.locator("textarea")
-                n_ta = tas.count()
-                parts = ([p.strip() for p in ans.split("|") if p.strip()]
-                         or [ans])
-                # 通道1：可见 textarea（不可见的 UEditor 数据层直接跳过）
-                for t in range(n_ta):
-                    try:
-                        ta = tas.nth(t)
-                        if not ta.is_visible():
-                            continue
-                        val = parts[t] if t < len(parts) else parts[-1]
-                        ta.fill(val[:800], timeout=2500)
-                        filled_now = True
-                    except Exception:
-                        continue
-                # 通道2：UEditor 富文本 iframe（doHomeWorkNew 简答题主通道，
-                # OCS 19539-19541 同款 contentDocument.body.innerHTML；置入后
-                # 触发 input/change 事件，保存时才能读到内容）
-                ifrs = q.locator("iframe")
-                for k in range(ifrs.count()):
-                    try:
-                        cf = ifrs.nth(k).element_handle().content_frame()
-                        if cf is None:
-                            continue
-                        cf.evaluate(
-                            "a => { if (!document.body) return;"
-                            " document.body.innerHTML = a;"
-                            " document.body.dispatchEvent(new Event('input', {bubbles: true}));"
-                            " document.body.dispatchEvent(new Event('change', {bubbles: true}));"
-                            " }", ans[:800])
-                        filled_now = True
-                    except Exception:
-                        continue
-                if filled_now:
-                    try:
-                        q.locator("[onclick*=saveQuestion]").first.click(timeout=3000)
-                    except Exception:
-                        pass
-                    filled += 1
-                else:
-                    skipped += 1
+                ans = ai_answer(title, opts, kind="multiple" if kind == "multiple" else "single")
+                picks = match_options(ans, opts) if ans else []
+                if not select_options(page, rows, picks, kind == "multiple"):
+                    log("  选项无法匹配或选中状态未确认")
+                    continue
             else:
-                skipped += 1
+                fields = editors(q)
+                if not fields:
+                    log("  未发现可编辑的答案框")
+                    continue
+                prompt = title
+                if len(fields) > 1:
+                    prompt += f"\n共 {len(fields)} 空，必须按顺序输出 {len(fields)} 个答案，以 | 分隔。"
+                is_blank = kind == "blank" or len(fields) > 1
+                ans = ai_answer(prompt, [], kind="blank" if is_blank else "short",
+                                blanks=len(fields) if is_blank else 0)
+                if not ans or not fill_text(q, fields, ans):
+                    log(f"  填写不完整或回读失败（答案框 {len(fields)} 个）")
+                    continue
+            filled += 1
         except Exception as e:
-            log(f"  填写失败: {str(e)[:60]}")
-            skipped += 1
-    # 提交（本地实证 2026-12-07：提交按钮 = work/doHomeWorkNew frame 的
-    # a.btnSubmit（onclick=btnBlueSubmit）；点击后弹「提示」对话框
-    # （.popDiv .popBottom），按钮为「提交」（蓝色 btnBlue）与「取消」
-    # ——没有「确定」按钮，旧 text=/^提交|确定/ 两段式找不到弹窗按钮）
-    submitted = False
-    for f in page.frames:
-        try:
-            btn = f.locator("a.btnSubmit:visible").first
-            if btn.count():
-                btn.click(timeout=4000)
-                page.wait_for_timeout(2500)
-                # 弹窗确认：popBottom 里的「提交」（避开 work frame 同文本
-                # 的提交按钮，用可见+短文本过滤）
-                for f2 in page.frames:
-                    try:
-                        ok = f2.locator(
-                            ".popBottom a:visible, .popDiv a.btnBlue:visible"
-                        ).first
-                        if ok.count() and ok.is_visible():
-                            txt = ok.inner_text().strip()
-                            if txt == "提交":
-                                ok.click(timeout=3000)
-                                submitted = True
-                                print(f"  弹窗确认已点（{txt}）")
-                                break
-                    except Exception:
-                        continue
-                # 兜底：可见短文本「提交」（弹窗容器内优先）
-                if not submitted:
-                    for f2 in page.frames:
-                        try:
-                            cand = f2.locator("a:visible").filter(
-                                has_text=re.compile(r"^提交$")).first
-                            if cand.count() and cand.is_visible():
-                                cand.click(timeout=3000)
-                                submitted = True
-                                print(f"  弹窗提交兜底已点 frame")
-                                break
-                        except Exception:
-                            continue
-                break
-        except Exception:
-            continue
-    state = "已提交" if submitted else "已填写未提交（未找到可点的提交按钮）"
-    log(f"  测验完成: 填 {filled} 跳 {skipped}，{state}")
-    return f"填{filled}/跳{skipped}/{state}"
+            log(f"  Q{i+1} 填写失败: {str(e)[:80]}")
+    if filled != n or timu.count() != n:
+        log(f"  测验未交：填 {filled} 跳 {n-filled}，未全部答完或题目已变化")
+        return False
+    try:
+        submitted = submit_quiz(page, frame)
+    except Exception as e:
+        log(f"  交卷操作异常: {str(e)[:80]}")
+        submitted = False
+    if submitted:
+        log(f"  测验完成: 填 {filled} 跳 0，页面已确认提交")
+    else:
+        log(f"  测验填 {filled} 题，提交结果未确认，不计完成，本轮不重复交卷")
+    return submitted
 
 
 def handle_pop_quiz(page: Page) -> None:
@@ -716,7 +643,6 @@ def scan_task_frames(page: Page) -> tuple[list[Frame], Frame | None, list[Frame]
     反复重刷同一视频。PDF/PPT 在线课件实测使用 /ananas/modules/pdf/；
     work frame 已提交时无 .TiMu，URL 特征放宽，由调用方二次区分。"""
     video_frames: list[Frame] = []
-    quiz_frame = None
     material_frames: list[Frame] = []
     for f in page.frames:
         try:
@@ -725,11 +651,9 @@ def scan_task_frames(page: Page) -> tuple[list[Frame], Frame | None, list[Frame]
                 material_frames.append(f)
             elif "video" in u and f.locator("video").count():
                 video_frames.append(f)
-            elif re.search(r"/work/|/exam-ans/|doHomeWorkNew|work/view", u):
-                quiz_frame = f
         except Exception:
             continue
-    return video_frames, quiz_frame, material_frames
+    return video_frames, find_work(page.frames), material_frames
 
 
 def read_courseware(page: Page, frame: Frame, deadline_ts: float) -> bool | str:
@@ -884,15 +808,17 @@ def run_course(page: Page, session: requests.Session, c: dict,
             if video_frames:
                 # 长时间挂机后 iframe 可能已重建，重新扫描拿最新测验引用
                 _, quiz_frame2, _ = scan_task_frames(page)
-                quiz_frame = quiz_frame2 or quiz_frame
+                quiz_frame = quiz_frame2
             if quiz_frame is not None:
-                if quiz_frame.locator(".TiMu").count():
-                    solve_quiz(page, quiz_frame)
-                    stat["quizzes"] += 1
+                if quiz_frame.locator(".TiMu:visible").count():
+                    if solve_quiz(page, quiz_frame):
+                        stat["quizzes"] += 1
+                    else:
+                        dead_kids.add(node["kid"])
                 elif video_frames:
-                    log("  测验无待答题目（已完成/已提交），视频已刷")
+                    log("  测验无可见题目，视频已刷")
                 else:
-                    log("  测验无待答题目（已完成/已提交），跳过不记死账")
+                    log("  测验无可见题目，本轮跳过")
                     dead_kids.add(node["kid"])
             elif not video_frames and not viewed_this_node:
                 log("  节点无视频、测验或可读课件，记死账")

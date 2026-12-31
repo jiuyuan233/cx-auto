@@ -1,0 +1,217 @@
+"""章节测验的页面交互。点击按钮不是提交回执；只在目标测验出现成功状态时计数。"""
+from __future__ import annotations
+
+import re
+import time
+
+from playwright.sync_api import Error, Frame, Locator, Page
+
+WORK_URL = re.compile(r'/work/|/exam-ans/|doHomeWorkNew', re.I)
+SUBMIT = ':is(a,button,input):is(.btnSubmit,[onclick*="btnBlueSubmit"]):visible'
+SUBMIT_TEXT = re.compile(r'^\s*(?:提交(?:作业|测验|答案)?|交卷)\s*$')
+DIALOG = ':is(.popBottom,.popDiv,.layui-layer-btn,[role=dialog],.modal-footer):visible'
+CONFIRM = re.compile(r'^\s*(?:确认提交|确定提交|提交(?:作业|测验|答案)?|确认交卷|交卷|确定|确认)\s*$')
+RECEIPT = re.compile(r'^\s*(?:作业|测验|试卷)?(?:已完成|已提交|提交成功|已交卷|交卷成功|待批阅|待批改)[！!。]?\s*$')
+TYPE_IDS = {0: 'single', 1: 'multiple', 2: 'blank', 3: 'judgement',
+            **dict.fromkeys(range(4, 11), 'short')}
+TYPE_NAMES = {'单选': 'single', '单项选择': 'single', '多选': 'multiple',
+              '多项选择': 'multiple', '判断': 'judgement', '填空': 'blank',
+              '简答': 'short', '论述': 'short', '问答': 'short'}
+
+
+def submit_button(frame: Frame, *, allow_disabled: bool = False) -> Locator | None:
+    # 只在当前 work 内查找，不能拿兄弟测验、视频弹题或弹窗中的提交代替。
+    for candidate in (frame.locator(SUBMIT),
+                      frame.locator('a:visible,button:visible').filter(has_text=SUBMIT_TEXT),
+                      frame.locator('input:is([type=button],[type=submit]):visible'
+                                    ':is([value="提交"],[value="交卷"],[value="提交作业"])')):
+        for el in candidate.all():
+            if el.evaluate('''(e, allowDisabled) => !e.closest('.popDiv,.popBottom,[role=dialog],.layui-layer-btn,.modal-footer')
+                            && (allowDisabled || !e.matches(':disabled,.disabled,[aria-disabled=true]'))''',
+                           allow_disabled, timeout=1000):
+                return el
+    return None
+
+
+def quiz_diagnostic(frame: Frame) -> str:
+    """只记录控件数量，不输出题干、答案、链接或账号信息。"""
+    try:
+        return frame.evaluate("""() => {
+            const num = sel => document.querySelectorAll(sel).length;
+            return `题型标记=${num('input[id^=answertype i],input[name^=answertype i]')} ` +
+                   `编辑框=${num('textarea,input[type=text],[contenteditable=true]')} ` +
+                   `选项=${num('.TiMu ul li')} 提交控件=${num('.btnSubmit,[onclick*=btnBlueSubmit]')}`;
+        }""")
+    except Error:
+        return '测验页面已切换'
+
+
+def find_work(frames: list[Frame]) -> Frame | None:
+    # 外层 /work/ 容器、只读结果、可编辑作业常常同时存在，不能简单取最后一个。
+    best, score = None, -1
+    for f in frames:
+        if not WORK_URL.search(f.url):
+            continue
+        try:
+            rank = 0
+            if f.locator('.TiMu:visible').count():
+                rank = 2 if submit_button(f, allow_disabled=True) is not None and not has_receipt(f) else 1
+            if rank > score:
+                best, score = f, rank
+        except Error:
+            continue
+    return best
+
+
+def question_info(q: Locator) -> tuple[str, str]:
+    # 结果页可能没有 answertype；一次快照避免对不存在的 input 逐题等 30 秒。
+    title, raw = q.evaluate('''q => {
+        const head = q.querySelector('.Zy_TItle .clearfix,.Zy_TItle,.firstUlList,.secondUlList,.mark_name');
+        const type = q.querySelector('input[id^=answertype i],input[name^=answertype i]');
+        return [head?.querySelector('.clearfix')?.innerText || head?.innerText || '', type?.value || q.dataset.type || ''];
+    }''', timeout=2000)
+    title = re.sub(r'^\s*\d+[。、.]\s*', '', title).strip()
+    title = re.sub(r'（\d+\.\d+分?）?', '', title).strip()
+    kind = TYPE_IDS.get(int(raw)) if raw.isdigit() else None
+    if not kind:
+        label = re.search(r'[【\[(（]\s*([^】\])）\s]+?)题?\s*[】\])）]', title)
+        kind = TYPE_NAMES.get(label[1]) if label else None
+    return title, kind or '?'
+
+
+def options(q: Locator) -> tuple[list[Locator], list[str]]:
+    # 同一 li 里可能既有 label 又有 .after，去掉空行时同步保留正确的点击目标。
+    rows, texts = [], []
+    for li in q.locator('ul li:visible').all():
+        raw = li.evaluate('''li => (li.querySelector('.after')?.innerText ||
+            li.querySelector('label:not(.before)')?.innerText || li.innerText || '').trim()''', timeout=1500)
+        text = re.sub(r'^[A-Za-z][.、．]\s*', '', raw).strip()
+        if text:
+            rows.append(li)
+            texts.append(text)
+    return rows, texts
+
+
+def _selected(li: Locator) -> bool | None:
+    return li.evaluate('''li => {
+        const mark = ':checked,[aria-checked=true],.check_answer,.check_answer_dx,.checked,.selected,.on';
+        if (li.matches(mark) || li.querySelector(mark)) return true;
+        return li.querySelector('input[type=radio],input[type=checkbox],[aria-checked]') ||
+            li.hasAttribute('aria-checked') ? false : null;
+    }''', timeout=1500)
+
+
+def select_options(page: Page, rows: list[Locator], picks: list[int], multiple: bool) -> bool:
+    if not picks or (not multiple and len(picks) != 1):
+        return False
+    for idx, li in enumerate(rows):
+        selected = _selected(li)
+        if (idx in picks and not selected) or (multiple and idx not in picks and selected):
+            li.click(timeout=3500)
+            page.wait_for_timeout(250)
+    # 有原生/ARIA 选中状态时必须回读；老版 li 只有自定义 onclick。
+    for idx, li in enumerate(rows):
+        state = _selected(li)
+        if state is not None and state != (idx in picks):
+            return False
+    return True
+
+
+def editors(q: Locator) -> list[Locator]:
+    # 限定可编辑控件，尤其不能把视频、公式等非编辑器 iframe 当作答案框。
+    fields = []
+    for el in q.locator('textarea:visible,input[type=text]:visible,iframe:visible,'
+                        '[contenteditable=true]:visible').all():
+        if el.evaluate('e => e.tagName === "IFRAME"', timeout=1500):
+            body = el.content_frame.locator('body[contenteditable=true],body.edui-body-container').first
+            if not body.count() or not body.is_editable(timeout=1000):
+                continue
+            el = body
+        if el.is_editable(timeout=1000):
+            fields.append(el)
+    return fields
+
+
+def fill_text(q: Locator, fields: list[Locator], answer: str) -> bool:
+    parts = [p.strip() for p in answer.split('|')] if len(fields) > 1 else [answer.strip()]
+    if not fields or len(parts) != len(fields) or not all(parts):
+        return False
+    for el, text in zip(fields, parts):
+        el.fill(text, timeout=3000)
+        el.dispatch_event('change', timeout=1500)
+        el.blur(timeout=1500)
+        value = el.evaluate('e => e.value ?? e.innerText', timeout=1500)
+        if ' '.join(value.split()) != ' '.join(text.split()):
+            return False
+    save = q.locator('[onclick*=saveQuestion]:visible').first
+    if save.count():
+        save.click(timeout=3000)
+    return True
+
+
+def has_receipt(f: Frame) -> bool:
+    # 题干/选项里恰好写着“已完成”不算回执。
+    for mark in f.get_by_text(RECEIPT).all():
+        if mark.is_visible() and mark.evaluate('e => !e.closest(".TiMu")', timeout=1000):
+            return True
+    return False
+
+
+def _confirm(f: Frame) -> Locator | None:
+    buttons = f.locator(DIALOG).locator('a:visible,button:visible,[role=button]:visible')
+    for el in buttons.filter(has_text=CONFIRM).all():
+        # 父页面可能还有不相关的“确定”弹窗。
+        if el.inner_text(timeout=1000).strip() in ('确定', '确认'):
+            if not el.evaluate('''e => /提交|交卷/.test(e.closest(
+                    '.popDiv,[role=dialog],.layui-layer,.modal')?.innerText || '')''', timeout=1000):
+                continue
+        if el.is_enabled(timeout=1000):
+            return el
+    return None
+
+
+def submit_quiz(page: Page, frame: Frame, timeout: float = 12) -> bool:
+    """点击一次主按钮、至多一次弹窗，等待目标 work 内的提交回执。"""
+    for _ in range(10):
+        btn = submit_button(frame)
+        if btn is not None:
+            break
+        page.wait_for_timeout(300)
+    else:
+        print("  提交入口仍不可用：" + quiz_diagnostic(frame), flush=True)
+        return False
+    if has_receipt(frame):
+        return False
+    chain = [frame]
+    while chain[-1].parent_frame is not None:
+        chain.append(chain[-1].parent_frame)
+    # 限定到原 iframe 的宿主，不能用别的已完成作业作为本次回执。
+    siblings = set(page.frames)
+    parent = frame.parent_frame
+    btn.click(timeout=4000)
+    deadline = time.monotonic() + timeout
+    confirmed = False
+    while time.monotonic() < deadline:
+        try:
+            target = frame
+            if frame.is_detached():
+                replacements = [f for f in page.frames if f not in siblings and WORK_URL.search(f.url)
+                                and f.parent_frame is parent]
+                target = replacements[0] if len(replacements) == 1 else None
+            if target and has_receipt(target):
+                return True
+            if not confirmed:
+                for f in chain:
+                    if f.is_detached():
+                        continue
+                    ok = _confirm(f)
+                    if ok is not None:
+                        confirmed = True  # 导航时即使 click 抛错也不再重复点击
+                        ok.click(timeout=3000)
+                        break
+        except Error:
+            # 交卷常伴随 work 页面导航，等新文档稳定后再检查。
+            pass
+        page.wait_for_timeout(250)
+    print("  等待提交回执超时：" + ("已尝试弹窗确认" if confirmed else "未发现匹配的确认弹窗"), flush=True)
+    return False
