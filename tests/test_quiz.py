@@ -115,9 +115,76 @@ class BrowserTest(unittest.TestCase):
         first, last = self.page.frames[1:]
         first.set_content(CHOICE + BUTTON)
         last.set_content(CHOICE + '<div>已完成</div>')
-        self.assertIs(watcher.scan_task_frames(self.page)[1], first)
+        self.assertEqual(list(watcher.scan_task_frames(self.page)[1].values()), [first])
         self.assertFalse(ui.submit_quiz(self.page, last, timeout=0.5))
         self.assertFalse(first.evaluate('window.n'))
+
+
+    def test_multiple_works_skip_review_and_duplicate(self):
+        self.page.set_content(''.join(f'<iframe src="https://test.invalid/mooc-ans/work/{url}"></iframe>'
+            for url in ('doHomeWorkNew?workId=1', 'selectWorkQuestionYiPiYue',
+                        'doHomeWorkNew?workId=2', 'doHomeWorkNew?workId=2&enc=other')))
+        for frame in self.page.frames[1:]:
+            frame.set_content(CHOICE + BUTTON)
+        self.answer.side_effect = [None, 'B']
+        self.assertEqual(watcher.solve_node_quizzes(self.page, float('inf')), (1, 2))
+        self.assertEqual(self.answer.call_count, 2)
+        self.assertEqual([f.evaluate('window.n || 0') for f in self.page.frames[1:]], [0, 0, 1, 0])
+
+    def test_seven_collapsed_ueditors(self):
+        self.answer.return_value = 'a|b|c|d|e|f|g'
+        card = '''<div class=blankItemDiv><div class=InpDIV>展开</div><div class=textDIV hidden>
+            <iframe id=ueditor_1 srcdoc="<body class=view contenteditable=true></body>"></iframe>
+            <textarea hidden></textarea></div></div>'''
+        html = '''<div class=TiMu><div class=Zy_TItle>【填空题】seven</div>
+            <input name=tiankongsize1 type=hidden value=7><input id=answertype1 type=hidden value=2>'''
+        html += card * 7 + '''</div><script>document.addEventListener('click', e=>{
+            if(!e.target.matches('.InpDIV'))return;
+            document.querySelectorAll('.InpDIV').forEach(b=>{b.hidden=false;b.nextElementSibling.hidden=true});
+            e.target.hidden=true;e.target.nextElementSibling.hidden=false})</script>
+            <button onclick="this.innerText='已提交'">提交</button>'''
+        self.assertTrue(self.solve(html))
+        self.assertEqual([f.locator('body').text_content() for f in self.frame.child_frames], list('abcdefg'))
+        self.assertEqual(self.answer.call_args.kwargs['blanks'], 7)
+
+    def test_reading_five_children(self):
+        html = '''<div class=TiMu><div class="Zy_TItle clearfix">一段短文</div>
+            <input id=answertype1 type=hidden value=15>'''
+        for i in range(5):
+            html += f'''<div class=readCompreHensionItem><input type=hidden name=readCompreHension-childType value=0>
+                <div class=clear>第{i+1}小题</div><input id=answer{i} type=hidden><ul>'''
+            for letter in 'ABCD':
+                html += f'''<li qid="{i}" onclick="this.firstChild.classList.add('check_answer');
+                    document.getElementById('answer{i}').value='{letter}'"><span class=num_option data="{letter}"></span>
+                    <a class=after>选项{letter}</a></li>'''
+            html += '</ul></div>'
+        self.assertTrue(self.solve(html + '</div>' + BUTTON))
+        self.assertEqual(self.answer.call_count, 5)
+        for i, call in enumerate(self.answer.call_args_list):
+            self.assertIn('一段短文', call.args[0])
+            self.assertIn(f'第{i+1}小题', call.args[0])
+            self.assertEqual(len(call.args[1]), 4)
+
+    def test_missing_saved_answer_blocks_submit(self):
+        html = '''<div class=TiMu><div class=Zy_TItle>【单选题】选择</div><input id=answer1 type=hidden><ul>
+            <li qid=1><span class=num_option data=A></span>甲</li>
+            <li qid=1 onclick="this.firstChild.classList.add('check_answer')"><span class=num_option data=B></span>乙</li>
+            </ul></div>'''
+        self.assertFalse(self.solve(html + BUTTON))
+        self.assertFalse(self.frame.evaluate('window.n'))
+
+    def test_school_popup_does_not_submit_incomplete_quiz(self):
+        html = '''<button onclick="document.querySelector('#workpop').hidden=false">提交</button>
+            <div id=workpop hidden><div class=popDiv><div id=popcontent>您还有未做完的题，确认提交吗？</div>
+            <a id=popno class=btnBlue onclick="window.cancelled=true">取消</a>
+            <a id=popok onclick="window.clicked=true">提交</a></div></div>'''
+        self.assertFalse(self.solve(CHOICE + html))
+        self.assertFalse(self.frame.evaluate('window.clicked'))
+        self.assertTrue(self.frame.evaluate('window.cancelled'))
+        self.frame.evaluate('window.cancelled=false')
+        self.frame.set_content(html.replace('您还有未做完的题，确认提交吗？', '确认提交？').replace('window.clicked=true', "this.innerText='已完成'"))
+        self.assertTrue(ui.submit_quiz(self.page, self.frame, timeout=2))
+        self.assertFalse(self.frame.evaluate('window.cancelled'))
 
 
 class AnswerTest(unittest.TestCase):

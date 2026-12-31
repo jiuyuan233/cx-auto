@@ -34,8 +34,8 @@ from urllib.parse import parse_qs
 import requests
 from playwright.sync_api import Frame, Page, sync_playwright
 
-from quiz_ui import (editors, fill_text, find_work, has_receipt, options, question_info,
-                     quiz_diagnostic, select_options, submit_button, submit_quiz)
+from quiz_ui import (editors, fill_text, find_works, has_receipt, options, question_info,
+                     quiz_diagnostic, reading_parts, select_options, submit_button, submit_quiz)
 from scheduler import (CST, ensure_priority_file, force_enabled, gate,
                        load_ledger, load_priority, pick_courses,
                        save_ledger, shift_deadline)
@@ -567,15 +567,26 @@ def solve_quiz(page: Page, frame: Frame) -> bool:
             if not title or kind == "?":
                 log("  未识别题干或题型")
                 continue
-            if kind in ("single", "multiple", "judgement"):
-                rows, opts = options(q)
-                if len(opts) < 2:
-                    log("  未找到足够的可选项")
+            if kind in ("single", "multiple", "judgement", "reading"):
+                parts = reading_parts(q, title) if kind == "reading" else [(q, title, kind)]
+                if not parts:
+                    log("  阅读理解子题缺失或题型未支持")
                     continue
-                ans = ai_answer(title, opts, kind="multiple" if kind == "multiple" else "single")
-                picks = match_options(ans, opts) if ans else []
-                if not select_options(page, rows, picks, kind == "multiple"):
-                    log("  选项无法匹配或选中状态未确认")
+                if kind == "reading":
+                    log(f"  阅读理解含 {len(parts)} 道子题")
+                answered = 0
+                for part, prompt, subkind in parts:
+                    rows, opts = options(part)
+                    if len(opts) < 2:
+                        log("  未找到足够的可选项")
+                        continue
+                    multiple = subkind == "multiple"
+                    ans = ai_answer(prompt, opts, kind="multiple" if multiple else "single")
+                    picks = match_options(ans, opts) if ans else []
+                    if select_options(page, rows, picks, multiple):
+                        answered += 1
+                if answered != len(parts):
+                    log(f"  已确认选项 {answered}/{len(parts)}，其余未匹配或回读失败")
                     continue
             else:
                 fields = editors(q)
@@ -636,12 +647,12 @@ def handle_pop_quiz(page: Page) -> None:
 # ---------------------------------------------------------------------------
 # 主流程
 # ---------------------------------------------------------------------------
-def scan_task_frames(page: Page) -> tuple[list[Frame], Frame | None, list[Frame]]:
+def scan_task_frames(page: Page) -> tuple[list[Frame], dict, list[Frame]]:
     """枚举卡片页 iframe：全部 video / 测验 / PDF-PPT 课件 frame。
 
     一个节点可含多个视频任务点——只刷第一个会让节点永不点亮、
     反复重刷同一视频。PDF/PPT 在线课件实测使用 /ananas/modules/pdf/；
-    work frame 已提交时无 .TiMu，URL 特征放宽，由调用方二次区分。"""
+    已批阅页也可能保留 .TiMu，按可答控件识别全部待交作业。"""
     video_frames: list[Frame] = []
     material_frames: list[Frame] = []
     for f in page.frames:
@@ -653,7 +664,50 @@ def scan_task_frames(page: Page) -> tuple[list[Frame], Frame | None, list[Frame]
                 video_frames.append(f)
         except Exception:
             continue
-    return video_frames, find_work(page.frames), material_frames
+    return video_frames, find_works(page.frames), material_frames
+
+
+def solve_node_quizzes(page: Page, deadline_ts: float) -> tuple[int, int]:
+    """按作业编号处理每份测验；提交会重建 iframe，每份操作前重新定位。"""
+    # 实测每个 work 包装页只有一份作业，等待各自加载完成后再确定名单。
+    for _ in range(8):
+        wrappers = [f for f in page.frames if '/ananas/modules/work/' in f.url]
+        ready = 0
+        for wrapper in wrappers:
+            try:
+                if any('selectWorkQuestionYiPiYue' in f.url or
+                       (f.locator('.TiMu:visible').count() and
+                        (has_receipt(f) or submit_button(f, allow_disabled=True) is not None))
+                       for f in wrapper.child_frames):
+                    ready += 1
+            except Exception:
+                continue  # frame 正在导航
+        if time.time() >= deadline_ts or ready == len(wrappers):
+            break
+        page.wait_for_timeout(500)
+    works = find_works(page.frames)
+    if ready < len(wrappers):
+        log(f"  {len(wrappers) - ready} 份测验尚未显示可答控件或批阅结果")
+    if works:
+        log(f"  本节点发现 {len(works)} 份可答测验")
+    confirmed = 0
+    for index, key in enumerate(works, 1):
+        if time.time() >= deadline_ts:
+            break
+        try:
+            current = find_works(page.frames).get(key)
+            if current is None:
+                page.wait_for_timeout(1200)
+                current = find_works(page.frames).get(key)
+            if current is None:
+                log(f"  测验 {index} 已切换或不再可答，跳过")
+                continue
+            log(f"  处理测验 {index}/{len(works)}")
+            if solve_quiz(page, current):
+                confirmed += 1
+        except Exception as exc:
+            log(f"  测验 {index} 页面异常：{type(exc).__name__}，继续下一份")
+    return confirmed, len(works)
 
 
 def read_courseware(page: Page, frame: Frame, deadline_ts: float) -> bool | str:
@@ -752,9 +806,9 @@ def run_course(page: Page, session: requests.Session, c: dict,
                     log(f"  节点 {last_kid} 两轮无进度进展，疑似不入账，本轮跳过")
                     dead_kids.add(last_kid)
             last_kid, last_done = None, (prog[0] if prog else None)
-            nodes = [n for n in unfinished_nodes(tree)
-                     if n["kid"] not in dead_kids]
-            stat["left"] = len(nodes)
+            pending = unfinished_nodes(tree)
+            stat["left"] = len(pending)
+            nodes = [n for n in pending if n["kid"] not in dead_kids]
             if not nodes:
                 log(f"[{c['name']}] 本轮无可刷任务点（全部完成或暂不可处理）")
                 return stat
@@ -767,13 +821,15 @@ def run_course(page: Page, session: requests.Session, c: dict,
             log(f"→ 节点 {node['title'][:30]}")
             tree.locator(f'.chapter_item[id="cur{node["kid"]}"]').first.click()
             page.wait_for_timeout(7000)
-            video_frames, quiz_frame, material_frames = scan_task_frames(page)
-            if not video_frames and quiz_frame is None and not material_frames:
+            video_frames, quiz_frames, material_frames = scan_task_frames(page)
+            if not video_frames and not quiz_frames and not material_frames and not any(
+                    '/ananas/modules/audio/' in f.url or 'selectWorkQuestionYiPiYue' in f.url
+                    for f in page.frames):
                 # iframe 懒加载：最多再等 30s，每 6s 扫一次
                 for _ in range(5):
                     page.wait_for_timeout(6000)
-                    video_frames, quiz_frame, material_frames = scan_task_frames(page)
-                    if video_frames or quiz_frame is not None or material_frames:
+                    video_frames, quiz_frames, material_frames = scan_task_frames(page)
+                    if video_frames or quiz_frames or material_frames:
                         break
             viewed_this_node = 0
             for mf in material_frames:
@@ -803,25 +859,15 @@ def run_course(page: Page, session: requests.Session, c: dict,
                             dead_kids.add(node["kid"])
                             break
                     handle_pop_quiz(page)
-            # 视频与测验不是互斥分支：job 型任务点（isPassed=false）要求
-            # 看完视频还需交节点内测验，elif 结构会让测验永远不被处理
-            if video_frames:
-                # 长时间挂机后 iframe 可能已重建，重新扫描拿最新测验引用
-                _, quiz_frame2, _ = scan_task_frames(page)
-                quiz_frame = quiz_frame2
-            if quiz_frame is not None:
-                if quiz_frame.locator(".TiMu:visible").count():
-                    if solve_quiz(page, quiz_frame):
-                        stat["quizzes"] += 1
-                    else:
-                        dead_kids.add(node["kid"])
-                elif video_frames:
-                    log("  测验无可见题目，视频已刷")
-                else:
-                    log("  测验无可见题目，本轮跳过")
-                    dead_kids.add(node["kid"])
-            elif not video_frames and not viewed_this_node:
-                log("  节点无视频、测验或可读课件，记死账")
+            # 英语课常有多份测验和独立音频任务。音频不计为测验或视频完成。
+            audios = sum('/ananas/modules/audio/' in f.url for f in page.frames)
+            reviewed = sum('selectWorkQuestionYiPiYue' in f.url for f in page.frames)
+            if audios or reviewed:
+                log(f"  本节点含音频 {audios} 张、已批阅测验 {reviewed} 份，音频需单独核对")
+            confirmed, total = solve_node_quizzes(page, deadline_ts)
+            stat["quizzes"] += confirmed
+            if total or audios or reviewed or (not video_frames and not viewed_this_node):
+                # 不因一份失败阻塞同页其他测验，也不在本班重复交卷。
                 dead_kids.add(node["kid"])
     except Exception as e:
         stat["err"] = str(e)[:120]

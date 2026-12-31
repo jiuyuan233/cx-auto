@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import time
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import Error, Frame, Locator, Page
 
@@ -12,7 +13,7 @@ SUBMIT_TEXT = re.compile(r'^\s*(?:提交(?:作业|测验|答案)?|交卷)\s*$')
 DIALOG = ':is(.popBottom,.popDiv,.layui-layer-btn,[role=dialog],.modal-footer):visible'
 CONFIRM = re.compile(r'^\s*(?:确认提交|确定提交|提交(?:作业|测验|答案)?|确认交卷|交卷|确定|确认)\s*$')
 RECEIPT = re.compile(r'^\s*(?:作业|测验|试卷)?(?:已完成|已提交|提交成功|已交卷|交卷成功|待批阅|待批改)[！!。]?\s*$')
-TYPE_IDS = {0: 'single', 1: 'multiple', 2: 'blank', 3: 'judgement',
+TYPE_IDS = {0: 'single', 1: 'multiple', 2: 'blank', 3: 'judgement', 15: 'reading',
             **dict.fromkeys(range(4, 11), 'short')}
 TYPE_NAMES = {'单选': 'single', '单项选择': 'single', '多选': 'multiple',
               '多项选择': 'multiple', '判断': 'judgement', '填空': 'blank',
@@ -46,21 +47,42 @@ def quiz_diagnostic(frame: Frame) -> str:
         return '测验页面已切换'
 
 
-def find_work(frames: list[Frame]) -> Frame | None:
-    # 外层 /work/ 容器、只读结果、可编辑作业常常同时存在，不能简单取最后一个。
-    best, score = None, -1
+def work_key(f: Frame):
+    """忽略签名、加载顺序和 frame 重建。无作业编号时只按当前 frame 区分。"""
+    query = {k.lower(): v[0] for k, v in parse_qs(urlsplit(f.url).query).items()}
+    if query.get('workid'):
+        return (query.get('classid'), query.get('knowledgeid'), query['workid'])
+    return f
+
+
+def find_works(frames: list[Frame]) -> dict:
+    """同一章节可有多份作业，已批阅页也有 .TiMu，绝不能作为待交页。"""
+    works = {}
     for f in frames:
-        if not WORK_URL.search(f.url):
+        path = urlsplit(f.url).path
+        if not WORK_URL.search(path) or 'selectworkquestionyipiyue' in path.lower():
             continue
         try:
-            rank = 0
-            if f.locator('.TiMu:visible').count():
-                rank = 2 if submit_button(f, allow_disabled=True) is not None and not has_receipt(f) else 1
-            if rank > score:
-                best, score = f, rank
+            if (f.locator('.TiMu:visible').count() and not has_receipt(f)
+                    and submit_button(f, allow_disabled=True) is not None):
+                works.setdefault(work_key(f), f)
         except Error:
             continue
-    return best
+    return works
+
+
+def reading_parts(q: Locator, passage: str) -> list:
+    """阅读理解 15 是大题；每个子题有独立的题干、选项和隐藏答案。"""
+    parts = []
+    for child in q.locator('.readCompreHensionItem').all():
+        if not child.is_visible():
+            return []
+        text, raw = child.evaluate("""e => [e.querySelector(':scope > .clear')?.innerText.trim(),
+            e.querySelector('input[name="readCompreHension-childType"]')?.value]""", timeout=1500)
+        if not text or raw not in ('0', '1', '3'):
+            return []
+        parts.append((child, passage + '\n子题：' + text, TYPE_IDS[int(raw)]))
+    return parts
 
 
 def question_info(q: Locator) -> tuple[str, str]:
@@ -96,7 +118,7 @@ def _selected(li: Locator) -> bool | None:
     return li.evaluate('''li => {
         const mark = ':checked,[aria-checked=true],.check_answer,.check_answer_dx,.checked,.selected,.on';
         if (li.matches(mark) || li.querySelector(mark)) return true;
-        return li.querySelector('input[type=radio],input[type=checkbox],[aria-checked]') ||
+        return li.querySelector('input[type=radio],input[type=checkbox],[aria-checked],.num_option[data]') ||
             li.hasAttribute('aria-checked') ? false : null;
     }''', timeout=1500)
 
@@ -114,10 +136,28 @@ def select_options(page: Page, rows: list[Locator], picks: list[int], multiple: 
         state = _selected(li)
         if state is not None and state != (idx in picks):
             return False
+    # 超星用隐藏 answer 字段保存选中项；点击成功但字段没更新时不能交卷。
+    if rows:
+        saved = rows[0].evaluate("""li => {
+            const id = li.getAttribute('qid');
+            if (!id || !li.querySelector('.num_option[data]')) return null;
+            return document.getElementById('answer'+id)?.value ?? null;
+        }""", timeout=1500)
+        if saved is not None:
+            expected = [rows[i].locator('.num_option[data]').first.get_attribute('data', timeout=1000)
+                        for i in picks]
+            return sorted(re.sub(r'[,，\s]', '', saved)) == sorted(expected)
     return True
 
 
 def editors(q: Locator) -> list[Locator]:
+    # .InpDIV 是可点击的占位区，真实 UEditor 每次只显示一个。
+    slots = q.locator('.blankItemDiv')
+    if slots.count():
+        declared = q.locator('input[name^=tiankongsize]').first
+        if declared.count() and declared.input_value(timeout=1000) != str(slots.count()):
+            return []
+        return slots.all()
     # 限定可编辑控件，尤其不能把视频、公式等非编辑器 iframe 当作答案框。
     fields = []
     for el in q.locator('textarea:visible,input[type=text]:visible,iframe:visible,'
@@ -137,6 +177,16 @@ def fill_text(q: Locator, fields: list[Locator], answer: str) -> bool:
     if not fields or len(parts) != len(fields) or not all(parts):
         return False
     for el, text in zip(fields, parts):
+        if el.evaluate("e => e.matches('.blankItemDiv')", timeout=1500):
+            opener = el.locator('.InpDIV:visible').first
+            if opener.count():
+                opener.click(timeout=3000)
+            # 必须在本空内解析，切换到下一空会隐藏上一空。
+            body = el.locator('.textDIV iframe[id^=ueditor_]').first.content_frame.locator('body')
+            body.wait_for(state='visible', timeout=3000)
+            if not body.is_editable(timeout=1500):
+                return False
+            el = body
         el.fill(text, timeout=3000)
         el.dispatch_event('change', timeout=1500)
         el.blur(timeout=1500)
@@ -158,8 +208,26 @@ def has_receipt(f: Frame) -> bool:
 
 
 def _confirm(f: Frame) -> Locator | None:
+    # 实测 top.workPop 的 #popok 才是确认，蓝色 #popno 反而是取消。
+    popup = f.locator('#workpop:visible').first
+    if popup.count():
+        message = popup.locator('#popcontent').first
+        if message.count():
+            text = message.inner_text(timeout=1000)
+            if re.search('未做完|未答|未完成|未作答|漏答|还剩|尚未填写', text):
+                cancel = popup.locator('#popno:visible').filter(has_text=re.compile(r'^\s*取消\s*$')).first
+                if cancel.count():
+                    cancel.click(timeout=1500)
+                raise ValueError('平台提示仍有未答题，停止交卷')
+            ok = popup.locator('#popok:visible').filter(has_text=CONFIRM).first
+            if re.search('提交|交卷', text) and ok.count():
+                return ok
+        return None
     buttons = f.locator(DIALOG).locator('a:visible,button:visible,[role=button]:visible')
     for el in buttons.filter(has_text=CONFIRM).all():
+        if el.evaluate("""e => /未做完|未答|未完成|未作答|漏答/.test(
+                e.closest('.popDiv,[role=dialog],.layui-layer,.modal')?.innerText || '')""", timeout=1000):
+            raise ValueError('平台提示仍有未答题，停止交卷')
         # 父页面可能还有不相关的“确定”弹窗。
         if el.inner_text(timeout=1000).strip() in ('确定', '确认'):
             if not el.evaluate('''e => /提交|交卷/.test(e.closest(
