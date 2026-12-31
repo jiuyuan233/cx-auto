@@ -17,51 +17,92 @@ name: cx-watch
 #     chatanywhere 中转已按用户要求移除（2026-12-13）
 #   workflow 本身不含业务逻辑：装依赖 → 起网关 → 刷课 → 落账入仓 → 通知
 
-env:
-  NVIDIA_NIM_API_KEY: ${{ secrets.NVIDIA_NIM_API_KEY }}
-
 on:
   workflow_dispatch:
     inputs:
-      manual_all:
-        description: "立即运行一次全课程轮转（含夜间，最长 330 分钟）"
-        type: boolean
-        default: false
       force:
-        description: "绕过间隔检查（手动立即补一班）"
+        description: "日间补班（只跳过间隔检查，夜间始终禁止）"
         type: boolean
         default: false
   schedule:
     - cron: "37 0 * * *"   # 北京 08:37 主路早班
     - cron: "37 6 * * *"   # 北京 14:37 主路午班
+    - cron: "15 0-12 * * *"  # 北京 08:15–20:15 新课巡检
+    - cron: "45 1-5,7-12 * * *"  # 避开早午双线主班
 
 permissions:
   contents: write
 
-concurrency:
-  group: cx-watch
-  cancel-in-progress: false
-
 jobs:
-  watch:
+  preflight:
     runs-on: ubuntu-latest
-    # manual_all 仅手动显式开启，常规定时仍走 gate。
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      allowed: ${{ steps.gate.outputs.allowed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: 校验北京时间与新课巡检并发
+        id: gate
+        env:
+          FORCE: ${{ inputs.force }}
+          DISCOVERY_ONLY: ${{ startsWith(github.event.schedule, '15 ') || startsWith(github.event.schedule, '45 ') }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/scheduler.py
+          if grep -qx 'allowed=true' "$GITHUB_OUTPUT" && [ "$DISCOVERY_ONLY" = true ]; then
+            # 巡检不挤占普通班次的 pending 槽。正在运行的班次会自行检查新课。
+            other=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/cx-watch.yml/runs?per_page=30" --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and .status != \"completed\")] | length")
+            if [ "$other" -gt 0 ]; then echo 'allowed=false' > "$GITHUB_OUTPUT"; fi
+          fi
+  watch:
+    needs: preflight
+    if: needs.preflight.outputs.allowed == 'true'
+    concurrency:
+      group: cx-watch
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    env:
+      FORCE: ${{ inputs.force }}
+      DISCOVERY_ONLY: ${{ startsWith(github.event.schedule, '15 ') || startsWith(github.event.schedule, '45 ') }}
     # 卡死必杀：单班 ≈345 分钟（安装 8 + 刷 330 + 收尾 2 + 缓冲 5），
     # 超时必被杀，不会堵住后续班次
     timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
-
+        with:
+          ref: main
+      - name: 排队后重新核对北京时间与最新账本
+        id: gate
+        run: python3 scripts/scheduler.py
       - uses: actions/setup-python@v5
+        if: steps.gate.outputs.allowed == 'true'
         with:
           python-version: "3.12"
 
       - name: 安装依赖
+        if: steps.gate.outputs.allowed == 'true'
         run: |
           pip install -r requirements.txt
-          playwright install chromium --with-deps
+      - name: 日间巡检仅在发现新班级时准备浏览器
+        id: discovery
+        if: steps.gate.outputs.allowed == 'true'
+        env:
+          CX_PHONE: ${{ secrets.CX_PHONE }}
+          CX_PASSWORD: ${{ secrets.CX_PASSWORD }}
+        run: python scripts/run_shift.py --check
+      - name: 安装 Chromium
+        if: steps.discovery.outputs.proceed == 'true'
+        run: playwright install chromium --with-deps
 
       - name: 启动 dsh 兜底网关（仓库固化版 vendor/dsh-gateway，无需上游网络）
+        env:
+          NVIDIA_NIM_API_KEY: ${{ secrets.NVIDIA_NIM_API_KEY }}
+        if: steps.discovery.outputs.proceed == 'true'
         run: |
           # 固化副本随本仓库走（版本/裁剪/升级通道见 vendor/dsh-gateway/VENDOR.md
           # 与 scripts/update_dsh_vendor.sh）——上游重构期 main 曾多次破损，
@@ -92,18 +133,17 @@ jobs:
           fi
 
       - name: 挂机刷课（tick）
+        id: tick
+        if: steps.discovery.outputs.proceed == 'true'
         env:
           CX_PHONE: ${{ secrets.CX_PHONE }}
           CX_PASSWORD: ${{ secrets.CX_PASSWORD }}
-          # 运行前检查在 cx_watcher 账本层（345 分钟窗口）；force 供手动补班绕过
-          FORCE: ${{ inputs.force }}
-          MANUAL_ALL: ${{ inputs.manual_all }}
           FS_WEBHOOK: ${{ secrets.FS_WEBHOOK }}
           # AI_ENDPOINTS 由前序步骤经 GITHUB_ENV 传入，无需在此声明
-        run: python scripts/cx_watcher.py
+        run: python scripts/run_shift.py
 
       - name: 更新 README 课程状态看板（含账本 runtime.json 入仓）
-        if: always()
+        if: always() && steps.tick.outputs.started == 'true'
         run: |
           git config user.name "cx-auto-bot"
           git config user.email "actions@github.com"
@@ -137,7 +177,7 @@ jobs:
           }
 
       - name: 飞书通知（push-message.txt 非空才发——决策在 cx_watcher 账本层）
-        if: always()
+        if: success() && steps.tick.outputs.started == 'true'
         env:
           FS_WEBHOOK: ${{ secrets.FS_WEBHOOK }}
           NOTIFY_TITLE: "cx-auto"

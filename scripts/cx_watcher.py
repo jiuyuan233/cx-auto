@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict, deque
 from course_cards import card_pages, media_cards, play_media
+from html import unescape
 import base64
 import hashlib
 import json
@@ -38,9 +39,10 @@ from playwright.sync_api import Frame, Page, sync_playwright
 
 from quiz_ui import (editors, fill_text, find_works, has_receipt, options, question_info,
                      quiz_diagnostic, reading_parts, select_options, submit_button, submit_quiz)
-from scheduler import (CST, ensure_priority_file, force_enabled, gate,
+from scheduler import (CST, ensure_priority_file, force_enabled, admission, execution_cutoff,
+                       discovery_only, is_new, daytime,
                        load_ledger, load_priority, pick_courses,
-                       save_ledger, shift_deadline)
+                       save_ledger)
 
 AES_KEY = b"u2oh6Vu^HWe4_AES"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -52,7 +54,7 @@ SHIFT_END = float("inf")
 
 
 def log(msg: str) -> None:
-    print(f"[{datetime.now():%H:%M:%S}] {msg}", flush=True)
+    print(f"[{datetime.now(CST):%H:%M:%S}] {msg}", flush=True)
 
 
 # ---------------------------------------------------------------------------
@@ -66,9 +68,13 @@ def aes_encrypt(plain: str) -> str:
 
 
 def build_session(username: str, password: str) -> requests.Session:
+    if not daytime(datetime.now(CST)):
+        raise RuntimeError('夜间门禁，禁止登录')
     s = requests.Session()
     s.headers.update({"User-Agent": UA, "Accept-Language": "zh-CN,zh;q=0.9"})
     s.get("https://passport2.huuc.edu.cn/login", params={"fid": "12"}, timeout=30)
+    if not daytime(datetime.now(CST)):
+        raise RuntimeError('夜间门禁，取消登录')
     r = s.post(
         "https://passport2.huuc.edu.cn/fanyalogin",
         data={"fid": "12", "uname": aes_encrypt(username),
@@ -102,21 +108,31 @@ def cookies_for_browser(session: requests.Session) -> list[dict]:
 
 
 def list_courses(session: requests.Session) -> list[dict]:
-    html = session.get(
-        "https://mooc2-ans.huuc.edu.cn/visit/courses/list",
-        params={"v": "1", "rss": "1", "start": "0", "size": "100"},
-        timeout=40).text
     out, seen = [], set()
-    for m in re.finditer(r"stucoursemiddle\?([^\"'\s>]+)", html):
-        q = {k: v[0] for k, v in parse_qs(m.group(1)).items()}
-        cid, clazz, cpi = q.get("courseid"), q.get("clazzid"), q.get("cpi")
-        if not (cid and clazz and cpi) or (cid, clazz) in seen:
-            continue
-        seen.add((cid, clazz))
-        nm = re.search(r'class="course-name[^"]*"[^>]*title="([^"]*)"',
-                       html[m.end():m.end() + 2500])
-        out.append({"cid": cid, "clazz": clazz, "cpi": cpi,
-                    "name": nm.group(1) if nm else "?"})
+    start = 0
+    while time.time() < SHIFT_END:
+        if not daytime(datetime.now(CST)):
+            raise RuntimeError('夜间禁止访问课程列表')
+        response = session.get('https://mooc2-ans.huuc.edu.cn/visit/courses/list',
+                               params={'v':'1','rss':'1','start':str(start),'size':'100'}, timeout=20)
+        response.raise_for_status()
+        html = response.text
+        before = len(out)
+        for m in re.finditer(r"stucoursemiddle\?([^\"'\s>]+)", html):
+            q = {k: v[0] for k, v in parse_qs(unescape(m.group(1))).items()}
+            cid, clazz, cpi = q.get("courseid"), q.get("clazzid"), q.get("cpi")
+            if not (cid and clazz and cpi) or (cid, clazz) in seen:
+                continue
+            seen.add((cid, clazz))
+            nm = re.search(r'class="course-name[^"]*"[^>]*title="([^"]*)"',
+                           html[m.end():m.end() + 2500])
+            out.append({"cid": cid, "clazz": clazz, "cpi": cpi,
+                        "name": unescape(nm.group(1)).strip() if nm else "?"})
+        if not html.strip() or len(out) == before:
+            break
+        if len(out) - before < 100 and not re.search(r'(?:hasMore|hasNext)["\s:=]+true', html, re.I):
+            break
+        start += len(out) - before
     return out
 
 
@@ -173,15 +189,9 @@ def parse_progress(tree: Frame) -> tuple[int, int] | None:
 
 def unfinished_nodes(tree: Frame) -> list[dict]:
     """章节树里未完成节点（同块内无 icon_yiwanc）。"""
-    html = tree.content()
-    ms = list(re.finditer(
-        r'<div class="chapter_item"[^>]*id="cur(\d+)"[^>]*title="([^"]*)"', html))
-    out = []
-    for i, m in enumerate(ms):
-        end = ms[i + 1].start() if i + 1 < len(ms) else len(html)
-        if "icon_yiwanc" not in html[m.start():end]:
-            out.append({"kid": m.group(1), "title": m.group(2)})
-    return out
+    return tree.locator('.chapter_item[id^=cur]').evaluate_all(r"""els => els
+        .filter(e => /^cur[0-9]+$/.test(e.id) && !e.querySelector('.icon_yiwanc'))
+        .map(e => ({kid: e.id.slice(3), title: e.title || e.innerText.trim().slice(0,60)}))""")
 
 
 # ---------------------------------------------------------------------------
@@ -558,37 +568,55 @@ def read_courseware(page: Page, frame: Frame, deadline_ts: float) -> bool | str:
     """优先浏览实际文档 iframe，不能把外层工具栏当作课件。"""
     try:
         frame.frame_element().scroll_into_view_if_needed(timeout=3500)
-        for _ in range(12):
+        viewer = None
+        for _ in range(24):
             if time.time() >= deadline_ts:
                 return 'budget'
-            viewers = [f for f in frame.child_frames if '/screen/' in f.url
-                       and f.frame_element().is_visible()]
-            if viewers or not frame.locator('iframe').count():
+            viewers = []
+            stack = list(frame.child_frames)
+            while stack:
+                sub = stack.pop()
+                if sub.is_detached() or not sub.frame_element().is_visible():
+                    continue
+                stack.extend(sub.child_frames)
+                if '/screen/' in sub.url:
+                    viewers.insert(0, sub)
+                elif sub.locator('canvas, .page, .pdfViewer, [data-page-number], .slide, article').count():
+                    viewers.append(sub)
+            if viewers:
+                viewer = viewers[0]
+                break
+            if not frame.locator('iframe').count() and frame.locator('canvas,article,img,.page,.slide').count():
+                viewer = frame
                 break
             page.wait_for_timeout(500)
-        if not viewers and frame.locator('iframe').count():
+        if viewer is None:
             log('  未发现已加载的文档查看器')
             return False
-        viewer = viewers[0] if viewers else frame
         pos = 0
         while time.time() < deadline_ts:
-            info = viewer.evaluate('''y => {
-                window.scrollTo(0,y);
-                const doc = document.scrollingElement || document.documentElement;
-                return [doc.scrollTop,doc.scrollHeight,innerHeight,document.images.length,
-                    [...document.images].filter(e=>e.complete && e.naturalWidth>0).length];
-            }''', pos)
-            top, height, viewport, images, loaded = info
-            if not viewport or not height or (not images and not viewer.locator('canvas').count()):
+            info = viewer.evaluate("""y => {
+                const roots = [document.scrollingElement || document.documentElement,
+                    ...document.querySelectorAll('#viewerContainer,.pdfViewer,.reader-content,.scroll-container')];
+                const doc = roots.filter(e=>e.clientHeight>0).sort((a,b)=>
+                    (b.scrollHeight-b.clientHeight)-(a.scrollHeight-a.clientHeight))[0];
+                if (!doc) return [0,0,0,0,0,false];
+                doc.scrollTop = y;
+                const content = !!document.querySelector('canvas,.page,.slide,article,[data-page-number]');
+                return [doc.scrollTop,doc.scrollHeight,doc.clientHeight,document.images.length,
+                    [...document.images].filter(e=>e.complete && e.naturalWidth>0).length,content];
+            }""", pos)
+            top, height, viewport, images, loaded, content = info
+            if not viewport or not height or (not images and not content):
                 return False
             page.wait_for_timeout(1000)
             if top + viewport >= height - 2:
-                if viewer.evaluate('() => document.scrollingElement.scrollHeight') > height + 2:
+                if viewer.evaluate('() => document.scrollingElement.scrollHeight') > height + 2 and top > 0 and viewer.evaluate('() => window.scrollY') > 0:
                     continue
                 log(f'  课件已浏览到底，图像加载 {loaded}/{images}')
                 page.wait_for_timeout(1800)
                 return bool(loaded or not images)
-            if pos and top < pos - viewport:
+            if pos and top <= pos - max(1, int(viewport * 0.9)):
                 return False
             pos = top + max(1, int(viewport * 0.9))
         return 'budget'
@@ -597,24 +625,56 @@ def read_courseware(page: Page, frame: Frame, deadline_ts: float) -> bool | str:
         return False
 
 
+def read_article(page, frame, deadline):
+    """只浏览已显示的章节图文，不操作外链、调查表单或互动控件。"""
+    frame.frame_element().scroll_into_view_if_needed(timeout=3500)
+    candidates = [f for f in frame.child_frames if f.frame_element().is_visible()] + [frame]
+    for viewer in candidates:
+        if viewer.locator('form,textarea,[contenteditable=true],input[type=radio]').count():
+            continue
+        if not viewer.evaluate("""()=>document.body.innerText.trim().length >= 30 ||
+                [...document.images].some(i=>i.naturalWidth > 250 && i.naturalHeight > 200)"""):
+            continue
+        previous = -1
+        while time.time() < deadline:
+            top, height, size = viewer.evaluate("""()=>{
+                const d=document.scrollingElement;return [d.scrollTop,d.scrollHeight,d.clientHeight]
+            }""")
+            if not size or top <= previous:
+                return False
+            page.wait_for_timeout(1500)
+            if top + size >= height - 2:
+                return True
+            previous = top
+            viewer.evaluate('()=>window.scrollBy(0,Math.max(1,Math.floor(innerHeight*0.85)))')
+        return 'budget'
+    return False
+
+
 def process_node(page, stat, deadline):
     for index, count in card_pages(page, deadline):
         if time.time() >= deadline:
             return
-        cards = media_cards(page)
-        log(f"  页签 {index}/{count} 待处理视频 {len(cards['video'])}、音频 {len(cards['audio'])}、文档 {len(cards['pdf'])}")
-        for kind in ('pdf', 'audio', 'video'):
+        cards = media_cards(page, stat['issues'])
+        log(f"  页签 {index}/{count} 待处理视频 {len(cards['video'])}、音频 {len(cards['audio'])}、文档 {len(cards['pdf'])}、图文 {len(cards['reading'])}")
+        for kind in ('pdf', 'reading', 'audio', 'video'):
             for frame in cards[kind]:
                 if time.time() >= deadline:
                     return
-                if kind == 'pdf':
-                    result = read_courseware(page, frame, deadline)
-                else:
-                    result = play_media(page, frame, kind, deadline, VIDEO_MAX_SEC)
+                try:
+                    if kind == 'pdf':
+                        result = read_courseware(page, frame, deadline)
+                    elif kind == 'reading':
+                        result = read_article(page, frame, deadline)
+                    else:
+                        result = play_media(page, frame, kind, deadline, VIDEO_MAX_SEC)
+                except Exception as exc:
+                    log(f'  {kind} 任务卡异常 {type(exc).__name__}，继续其余任务')
+                    result = False
                 if result == 'budget':
                     return
                 if result:
-                    stat[{'pdf':'materials','video':'videos','audio':'audios'}[kind]] += 1
+                    stat[{'pdf':'materials','reading':'materials','video':'videos','audio':'audios'}[kind]] += 1
                 else:
                     stat['issues']['媒体或文档未完成'] += 1
         for f in page.frames:
@@ -632,7 +692,7 @@ def process_node(page, stat, deadline):
 
 
 def run_course(page: Page, session: requests.Session, c: dict, deadline_ts: float,
-               cursor: str = '', seen=None, slice_end=None) -> dict:
+               cursor: str = '', seen=None, slice_end=None, refresh=None) -> dict:
     """按节点轮转，单个长任务允许用完本节点的实际时长。每个节点只尝试一次。"""
     stat = {'course': c['name'], 'videos': 0, 'audios': 0, 'quizzes': 0,
             'materials': 0, 'left': None, 'done_pt': None, 'total_pt': None,
@@ -669,7 +729,7 @@ def run_course(page: Page, session: requests.Session, c: dict, deadline_ts: floa
             nodes = rotate_nodes(pending, stat['cursor'], seen)
             if not nodes:
                 return stat
-            if slice_end and time.time() >= slice_end and last_kid:
+            if last_kid and ((refresh and refresh()) or (slice_end and time.time() >= slice_end)):
                 stat['more'] = True
                 return stat
             node = nodes[0]
@@ -694,19 +754,37 @@ def rotate_nodes(pending, cursor, seen):
     return [n for n in pending[offset:] + pending[:offset] if n['kid'] not in seen]
 
 
+def enqueue_new(courses, latest, queue, ledger, only=''):
+    known = {(c['cid'], c['clazz']) for c in courses}
+    added = []
+    for c in latest:
+        pair = c['cid'], c['clazz']
+        if pair not in known:
+            added.append(c)
+            known.add(pair)
+    if not added:
+        return False
+    courses.extend(added)
+    ensure_priority_file(added)
+    candidates = pick_courses(ledger, added, datetime.now(CST), load_priority())
+    fresh = [c for c in candidates if not only or only in c['name']]
+    queue.extendleft(reversed(fresh))
+    log(f'发现新班级 {len(added)} 个，优先加入 {len(fresh)} 个')
+    return bool(fresh)
+
+
 def main() -> None:
     # 班次入口：门禁/轮转/班内硬停的调度决策全在 scheduler.py，
     # 本函数只负责执行（选课 → 刷课 → 记账）
     now = datetime.now(CST)
     rt = load_ledger()
     # 跨班恢复个人端点的每日配额
-    # （同题跨班零消耗）——日期翻转时 _personal_allow 会自动清零配额
     AI_PERSONAL_USAGE.update(rt.get("nim_usage") or {})
     # 缓存只在本次运行内保留。
     iso = now.isoformat(timespec="seconds")
     force = force_enabled()
-    manual_all = os.getenv('MANUAL_ALL', '').lower() == 'true' and os.getenv('GITHUB_EVENT_NAME') == 'workflow_dispatch'
-    reason = None if manual_all else gate(now, rt, force)
+    discover = discovery_only()
+    reason = admission(now, rt)
     if reason:
         # 被门拒绝的班次不写账本：last_tick 恒指最近一次「真跑」的班。
         # 否则排队醒来的秒退班会刷新时钟，连锁吞掉后续正常班
@@ -715,7 +793,8 @@ def main() -> None:
         return
     if force:
         log("force=true，跳过间隔检查，本班强制开刷")
-    rt["last_tick"] = iso
+    if not discover:
+        rt["last_tick"] = iso
     user = os.environ.get("CX_PHONE", "")
     pwd = os.environ.get("CX_PASSWORD", "")
     only = os.environ.get("CX_COURSE", "")  # 指定课程名（试水用）
@@ -723,36 +802,54 @@ def main() -> None:
         print("缺少 CX_PHONE / CX_PASSWORD", file=sys.stderr)
         sys.exit(1)
     global SHIFT_END
-    deadline = now.timestamp() + 330 * 60 if manual_all else shift_deadline(now)
-    SHIFT_END = deadline
-    if manual_all:
-        log('单次全课程手动运行，保持定时班次设置不变')
+    cutoff = execution_cutoff(now)
+    # 预留浏览器关闭和快照写入时间，硬停不受网络等待或页面脚本影响。
+    deadline = SHIFT_END = cutoff - 60
+    if time.time() >= deadline:
+        log('距截止时间不足一分钟，跳过本次运行')
+        return
     session = build_session(user, pwd)
     courses = list_courses(session)
     if not courses:
         raise RuntimeError("未能加载课程清单，保留已有快照")
-    # 人工优先级模式（data/course_priority.txt 可手动编辑）：权重>0 的课程
-    # 按数字降序优先刷、0/负数暂停、未列出排尾；文件生效期间飞书静音
-    priority = load_priority()
+    if discover and not any(is_new(c, rt) for c in courses):
+        log('未发现新班级，不改账本或看板')
+        return
     ensure_priority_file(courses)
+    priority = load_priority()
     silent = bool(priority)
-    todo = pick_courses({**rt, 'last_try': {}} if manual_all else rt, courses, now, priority=priority or None)
-    # 优先处理已知还有任务的班级，同名课程按班级 ID 分开。
-    def remaining(c):
-        row = rt['progress'].get(c['cid'] + c['clazz'], {})
-        return bool(row.get('total') and (row.get('done') or 0) < row['total'])
-    if manual_all:
-        todo.sort(key=lambda c: not remaining(c))
+    todo = pick_courses(rt, courses, now, priority=priority or None)
+    if discover:
+        todo = [c for c in todo if is_new(c, rt)]
+        if not todo:
+            return
     if silent:
         log(f"优先级模式生效（{len(priority)} 门已定序）——本轮飞书通知静音")
     if only:
         todo = [c for c in todo if only in c["name"]]
+    if not todo or time.time() >= deadline - 20:
+        return
+    if os.getenv('GITHUB_OUTPUT'):
+        with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf8') as out:
+            print('started=true', file=out)
     log(f"到期课程 {len(todo)}/{len(courses)} 门："
         + "、".join(c["name"][:10] for c in todo[:8]))
     results_by_key = {}
     seen = defaultdict(set)
     queue = deque(todo)
     original = rt['progress'].copy()
+    next_check = time.time() + 300
+
+    def refresh():
+        nonlocal next_check
+        if time.time() < next_check or time.time() >= deadline - 25:
+            return False
+        next_check = time.time() + 300
+        try:
+            return enqueue_new(courses, list_courses(session), queue, rt, only)
+        except Exception as exc:
+            log(f'刷新清单失败 {type(exc).__name__}，保留原队列')
+            return False
     with sync_playwright() as p:
         b = p.chromium.launch(
             headless=True,
@@ -761,7 +858,10 @@ def main() -> None:
         ctx = b.new_context(user_agent=UA, viewport={"width": 1440, "height": 900})
         ctx.add_cookies(cookies_for_browser(session))
         page = ctx.new_page()
-        while queue:
+        while time.time() < deadline - 20:
+            refresh()
+            if not queue:
+                break
             c = queue.popleft()
             if time.time() >= deadline - 20:
                 break
@@ -773,7 +873,7 @@ def main() -> None:
             prev_done = prev.get("done")
             prev_left = prev.get("left")
             stat = run_course(page, session, c, deadline, rt.setdefault('cursor', {}).get(k,''),
-                              seen[k], time.time()+15*60)
+                              seen[k], time.time()+15*60, refresh)
             rt['cursor'][k] = stat.pop('cursor')
             if stat.pop('more'):
                 queue.append(c)
@@ -841,8 +941,9 @@ def main() -> None:
         "courses": snap_courses,
     }
     os.makedirs("data", exist_ok=True)
-    with open("data/status.json", "w", encoding="utf-8") as f:
+    with open("data/status.json.tmp", "w", encoding="utf-8") as f:
         json.dump(snap, f, ensure_ascii=False, indent=1)
+    os.replace("data/status.json.tmp", "data/status.json")
     # 通知：推「新增完成」的课——本班刷完的，或跨班刷完但未通知过的；
     # 记账后永不重复
     today = now.date().isoformat()
@@ -893,6 +994,6 @@ def main() -> None:
     save_ledger(rt)
 
 
-
 if __name__ == "__main__":
-    main()
+    from run_shift import supervise
+    sys.exit(supervise())

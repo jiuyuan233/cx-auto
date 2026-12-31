@@ -98,7 +98,8 @@ def log(msg: str) -> None:
 
 def load_ledger() -> dict:
     try:
-        rt = json.load(open(LEDGER_PATH, encoding="utf-8"))
+        with open(LEDGER_PATH, encoding="utf-8") as f:
+            rt = json.load(f)
     except (FileNotFoundError, json.JSONDecodeError):
         rt = {}
     for k in ("last_try", "last_ok", "errors", "pushed", "progress"):
@@ -108,8 +109,10 @@ def load_ledger() -> dict:
 
 def save_ledger(rt: dict) -> None:
     os.makedirs("data", exist_ok=True)
-    with open(LEDGER_PATH, "w", encoding="utf-8") as f:
+    tmp = LEDGER_PATH + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
         json.dump(rt, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, LEDGER_PATH)
 
 
 def parse_iso(s: str | None) -> datetime | None:
@@ -128,8 +131,8 @@ def gate(now: datetime, ledger: dict, force: bool = False) -> str | None:
 
     门序：夜间门（硬门，force 不可破）→ 间隔门（force 可绕）。
     时间与账本由调用方传入，纯函数可离线单测。"""
-    cur = (now.hour, now.minute)
-    if cur >= NIGHT_START or cur < MORNING_START:
+    now = now.astimezone(CST)
+    if not daytime(now):
         return f"北京时间 {now:%H:%M} 夜间时段（21:00-08:15），本班次跳过"
     last = parse_iso(ledger.get("last_tick"))
     if last is None:
@@ -144,6 +147,9 @@ def gate(now: datetime, ledger: dict, force: bool = False) -> str | None:
 def shift_deadline(now: datetime) -> float:
     """班内刷课 deadline =「预算耗尽」与「当日 21:00 硬停」的较早者：
     预算自班次启动时刻（now）起算；启动再晚也会在 21:00 整被截断，绝不越线。"""
+    now = now.astimezone(CST)
+    if not daytime(now):
+        return now.timestamp()
     stop = now.replace(hour=NIGHT_START[0], minute=NIGHT_START[1],
                        second=0, microsecond=0)
     return min(now.timestamp() + RUN_BUDGET_MIN * 60, stop.timestamp())
@@ -152,6 +158,8 @@ def shift_deadline(now: datetime) -> float:
 def _match_weight(name: str, priority: dict[str, int]) -> int | None:
     """课程名与优先级表的部分匹配：key 是课程名的子串，或课程名是 key
     的子串（用户写短名即可匹配全名）。多个 key 命中时取**最大权重**。"""
+    if name in priority:
+        return priority[name]
     best: int | None = None
     low = name.lower()
     for key, wgt in priority.items():
@@ -194,4 +202,40 @@ def pick_courses(ledger: dict, courses: list[dict],
             listed.append((0, *base, c))
     ordered = out + listed
     ordered.sort(key=lambda t: t[:len(t) - 1])
-    return [t[-1] for t in ordered]
+    selected = [t[-1] for t in ordered]
+    selected.sort(key=lambda c: not is_new(c, ledger))
+    return selected
+
+
+
+def daytime(now: datetime) -> bool:
+    local = now.astimezone(CST)
+    return MORNING_START <= (local.hour, local.minute) < NIGHT_START
+
+
+def is_new(course, ledger):
+    key = course['cid'] + course['clazz']
+    return key not in ledger.get('last_try', {}) and key not in ledger.get('progress', {})
+
+
+def discovery_only():
+    return os.getenv('DISCOVERY_ONLY', '').lower() == 'true' and os.getenv('GITHUB_EVENT_NAME') == 'schedule'
+
+
+def admission(now, ledger):
+    # 新课巡检不启动普通班次，不能改变 last_tick。夜间检查始终优先。
+    return gate(now, {} if discovery_only() else ledger, force_enabled())
+
+
+def execution_cutoff(now):
+    deadline = shift_deadline(now)
+    if discovery_only():
+        deadline = min(deadline, now.timestamp() + 12 * 60)
+    return deadline
+
+
+if __name__ == '__main__':
+    reason = admission(datetime.now(CST), load_ledger())
+    print(reason or '门禁通过，启动前再次检查')
+    with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf8') as out:
+        print('allowed=' + ('false' if reason else 'true'), file=out)

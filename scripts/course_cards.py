@@ -39,14 +39,33 @@ def pending_card(frame):
         return False
 
 
-def media_cards(page):
-    cards = {'video': [], 'audio': [], 'pdf': []}
+MODULES = {
+    'video': 'video', 'insertvideo': 'video', 'audio': 'audio', 'insertaudio': 'audio',
+    'pdf': 'pdf', 'ppt': 'pdf', 'document': 'pdf', 'doc': 'pdf', 'office': 'pdf',
+    'read': 'reading', 'reading': 'reading', 'book': 'reading', 'ebook': 'reading',
+    'article': 'reading', 'text': 'reading', 'image': 'reading', 'picture': 'reading',
+    'insertbbs': '讨论需本人参与', 'bbs': '讨论需本人参与', 'discussion': '讨论需本人参与',
+    'live': '直播需本人参与', 'exam': '考试需本人完成', 'questionnaire': '问卷需本人确认',
+    'survey': '问卷需本人确认', 'vote': '投票需本人确认', 'sign': '签到需本人参与',
+    'work': 'work', 'quiz': 'work', 'homework': 'work',
+}
+
+
+def media_cards(page, issues=None):
+    cards = {'video': [], 'audio': [], 'pdf': [], 'reading': []}
     for frame in page.frames:
         path = urlsplit(frame.url).path.lower()
-        for kind in cards:
-            if f'/ananas/modules/{kind}/' in path and pending_card(frame):
-                cards[kind].append(frame)
-                break
+        if '/ananas/modules/' not in path:
+            continue
+        module = path.split('/ananas/modules/', 1)[1].split('/')[0]
+        kind = MODULES.get(module)
+        if kind == 'work' or not pending_card(frame):
+            continue
+        if kind in cards:
+            cards[kind].append(frame)
+        elif issues is not None:
+            safe_name = module if module.isascii() and module.isalnum() and len(module) <= 24 else 'other'
+            issues[kind or f'待识别任务模块 {safe_name}'] += 1
     return cards
 
 
