@@ -4,7 +4,7 @@
 
 ## 全课程轮转
 
-- **GitHub Actions 在北京时间 21:00 至次日 08:15 禁止运行课程任务**。云端定时、备路、重跑、手动 `force` 和新课巡检共用门禁。`force` 只放宽 345 分钟的班次间隔。禁止时段云端不登录学校，不读课程列表，不写账本或看板。本地运行不限时，不更新云端班次时间。
+- **GitHub Actions 在北京时间 21:00 至次日 08:15 禁止运行课程任务**。云端定时、备路、重跑、手动 `force` 和新课巡检共用门禁。`force` 只放宽 345 分钟的班次间隔。禁止时段云端不登录学校，不读课程列表，不写账本或看板。实际课程任务只允许本仓库的 GitHub 托管运行器执行。本地全天禁用课程执行、学校登录和新课巡检。
 - 正常班次开始时分页加载全部课程，按课程和班级编号识别新班级，自动追加默认权重 50。新班级优先于既有课程，权重 0 仍暂停。运行中每隔约 5 分钟在章节切换时复查清单，发现后下一轮优先处理，正在播放的内容不会被中途切断。
 - 空闲时的日间巡检在北京时间 08:15 至 20:45 的每小时 15 分和 45 分计划触发，08:45 和 14:45 留给常规双线班次。GitHub 可能延迟或漏发。巡检只处理新班级，最多 12 分钟，不刷新 `last_tick`，没有新课时不启动浏览器。夜间加入的课程在日间首次成功获取清单时接入。
 - 单门课程约 15 分钟后在当前章节结束时让出执行机会。程序按班级分别记住位置，本班已尝试的章节在下一班复查。同名课程按班级区分。
@@ -120,21 +120,12 @@ vendor/dsh-gateway/       # dsh 网关固化副本（efa54c24，已验证出话�
 .github/workflows/cx-watch.yml  # 唯一 workflow：装依赖 → AI 网关 → 刷课 → 落账 → 通知
 ```
 
-## 本地运行
+## 本地开发（仅离线）
 
-本地可在任何时间检查学校平台和处理课程，不触发 GitHub Actions。请与云端分开保存运行数据，避免同时处理同一个班级。
+本地仅维护代码、运行模拟页面测试和查看 GitHub 运行结果。不配置学校账号密码，不在本地登录、播放、浏览课件或提交测验。课程处理和新班级发现统一由 GitHub Actions 在北京时间 08:15–21:00 运行。
 
 ```bash
 pip install -r requirements.txt
 playwright install chromium
-export CX_PHONE=xxx CX_PASSWORD=xxx CX_COURSE=军事理论   # CX_COURSE 可选，过滤课程
-# AI 答题（可选；不起网关则答题降级，视频挂机不受影响）。
-# 网关用仓库固化副本（需 Node >= 24 与 bun：npm i -g bun）：
-#   cd vendor/dsh-gateway && npm install
-#   OUR_FREE_MODEL_BUN=$(command -v bun) node packages/standalone/cli.mjs --data-dir /tmp/ofm &
-#   DSH_KEY=$(python3 -c "import json;print(json.load(open('/tmp/ofm/settings.json'))['forwardKey'])")
-# 端点表（AI_ENDPOINTS = base|key|model，多端点用 ; 分隔，失败自动切下一站；
-# 模型名取网关清单真实值，OpenCode 车道白天额度波动，多列几条更稳）：
-#   export AI_ENDPOINTS="http://127.0.0.1:18900/v1|$DSH_KEY|deepseek-v4.1-flash-free;http://127.0.0.1:18900/v1|$DSH_KEY|iceman-free"
-RUN_BUDGET_MIN=15 python scripts/run_shift.py
+python -m unittest discover -s tests
 ```

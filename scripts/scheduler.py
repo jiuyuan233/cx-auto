@@ -7,7 +7,7 @@
     主路 GitHub 自带 cron   北京 08:37 / 14:37（workflow 内 UTC 00:37 / 06:37）
     备路 cron-job.org       北京 08:47 / 14:47（POST workflow_dispatch）
 - 唯一防重复机制 = 运行前检查（gate）：
-    夜间门  北京 21:00-08:15 云端任何触发源都跳过，本地不限时
+    夜间门  北京 21:00-08:15 所有云端触发源一律跳过；本地全天不执行课程
     间隔门  距上一班启动 <345 分钟（班长 330 + 缓冲 15）空转秒退，
             force=true 可绕过（网页 Run workflow 手动补班专用）
     并发    workflow concurrency 串行兜底（真并发时排队）
@@ -219,27 +219,30 @@ def is_new(course, ledger):
 
 
 def on_actions():
-    return os.getenv('GITHUB_ACTIONS', '').lower() == 'true' or bool(os.getenv('GITHUB_EVENT_NAME'))
+    return (os.getenv('GITHUB_ACTIONS') == 'true'
+            and os.getenv('CX_RUNNER_KIND') == 'github-hosted'
+            and os.getenv('GITHUB_REPOSITORY', '').lower() == 'jiuyuan233/cx-auto'
+            and os.getenv('GITHUB_EVENT_NAME') in ('workflow_dispatch', 'schedule'))
 
 
 def platform_allowed(now):
-    return not on_actions() or daytime(now)
+    return on_actions() and daytime(now)
 
 
 def discovery_only():
-    return os.getenv('DISCOVERY_ONLY', '').lower() == 'true' and os.getenv('GITHUB_EVENT_NAME') == 'schedule'
+    return on_actions() and os.getenv('DISCOVERY_ONLY', '').lower() == 'true' and os.getenv('GITHUB_EVENT_NAME') == 'schedule'
 
 
 def admission(now, ledger):
     # 新课巡检不启动普通班次，不能改变 last_tick。夜间检查始终优先。
     if not on_actions():
-        return None
+        return '仅允许仓库的 GitHub 托管 Actions 执行课程任务，本地已禁用'
     return gate(now, {} if discovery_only() else ledger, force_enabled())
 
 
 def execution_cutoff(now):
     if not on_actions():
-        return now.timestamp() + RUN_BUDGET_MIN * 60
+        return now.timestamp()
     deadline = shift_deadline(now)
     if discovery_only():
         deadline = min(deadline, now.timestamp() + 12 * 60)

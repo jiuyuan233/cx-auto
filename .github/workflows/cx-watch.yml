@@ -49,6 +49,7 @@ jobs:
       - name: 校验北京时间与新课巡检并发
         id: gate
         env:
+          CX_RUNNER_KIND: ${{ runner.environment }}
           FORCE: ${{ inputs.force }}
           DISCOVERY_ONLY: ${{ startsWith(github.event.schedule, '15 ') || startsWith(github.event.schedule, '45 ') }}
           GH_TOKEN: ${{ github.token }}
@@ -78,6 +79,8 @@ jobs:
           ref: main
       - name: 排队后重新核对北京时间与最新账本
         id: gate
+        env:
+          CX_RUNNER_KIND: ${{ runner.environment }}
         run: python3 scripts/scheduler.py
       - uses: actions/setup-python@v5
         if: steps.gate.outputs.allowed == 'true'
@@ -92,6 +95,7 @@ jobs:
         id: discovery
         if: steps.gate.outputs.allowed == 'true'
         env:
+          CX_RUNNER_KIND: ${{ runner.environment }}
           CX_PHONE: ${{ secrets.CX_PHONE }}
           CX_PASSWORD: ${{ secrets.CX_PASSWORD }}
         run: python scripts/run_shift.py --check
@@ -136,6 +140,7 @@ jobs:
         id: tick
         if: steps.discovery.outputs.proceed == 'true'
         env:
+          CX_RUNNER_KIND: ${{ runner.environment }}
           CX_PHONE: ${{ secrets.CX_PHONE }}
           CX_PASSWORD: ${{ secrets.CX_PASSWORD }}
           FS_WEBHOOK: ${{ secrets.FS_WEBHOOK }}

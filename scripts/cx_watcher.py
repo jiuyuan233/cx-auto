@@ -69,12 +69,12 @@ def aes_encrypt(plain: str) -> str:
 
 def build_session(username: str, password: str) -> requests.Session:
     if not platform_allowed(datetime.now(CST)):
-        raise RuntimeError('夜间门禁，禁止登录')
+        raise RuntimeError('非云端日间班次，禁止登录')
     s = requests.Session()
     s.headers.update({"User-Agent": UA, "Accept-Language": "zh-CN,zh;q=0.9"})
     s.get("https://passport2.huuc.edu.cn/login", params={"fid": "12"}, timeout=30)
     if not platform_allowed(datetime.now(CST)):
-        raise RuntimeError('夜间门禁，取消登录')
+        raise RuntimeError('非云端日间班次，取消登录')
     r = s.post(
         "https://passport2.huuc.edu.cn/fanyalogin",
         data={"fid": "12", "uname": aes_encrypt(username),
@@ -112,7 +112,7 @@ def list_courses(session: requests.Session) -> list[dict]:
     start = 0
     while time.time() < SHIFT_END:
         if not platform_allowed(datetime.now(CST)):
-            raise RuntimeError('夜间禁止访问课程列表')
+            raise RuntimeError('非云端日间班次，禁止访问课程列表')
         response = session.get('https://mooc2-ans.huuc.edu.cn/visit/courses/list',
                                params={'v':'1','rss':'1','start':str(start),'size':'100'}, timeout=20)
         response.raise_for_status()
@@ -140,6 +140,8 @@ def course_stu_url(session: requests.Session, c: dict) -> str:
     """stucoursemiddle 302 落地 URL（enc 现铸，每次现取）。偶发限流重试。"""
     last = None
     for i in range(3):
+        if not platform_allowed(datetime.now(CST)):
+            raise RuntimeError("非云端日间班次，禁止访问课程")
         try:
             r = session.get("https://mooc1.huuc.edu.cn/visit/stucoursemiddle",
                             params={"courseid": c["cid"], "clazzid": c["clazz"],
@@ -658,6 +660,8 @@ def read_article(page, frame, deadline):
 
 
 def process_node(page, stat, deadline):
+    if not platform_allowed(datetime.now(CST)):
+        return
     for index, count in card_pages(page, deadline):
         if time.time() >= deadline:
             return
@@ -824,13 +828,7 @@ def main() -> None:
     ensure_priority_file(courses)
     priority = load_priority()
     silent = bool(priority)
-    todo = pick_courses(rt if on_actions() else {**rt, 'last_try': {}}, courses, now, priority=priority or None)
-    if not on_actions():
-        def local_order(c):
-            row = rt['progress'].get(c['cid'] + c['clazz'], {})
-            pending = row.get('total') and (row.get('done') or 0) < row['total']
-            return (not is_new(c, rt), not pending)
-        todo.sort(key=local_order)
+    todo = pick_courses(rt, courses, now, priority=priority or None)
     if discover:
         todo = [c for c in todo if is_new(c, rt)]
         if not todo:

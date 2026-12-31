@@ -20,31 +20,34 @@ def at(h, m):
 
 class ScheduleTests(unittest.TestCase):
     def setUp(self):
-        flags=patch.dict(os.environ,GITHUB_ACTIONS='true',GITHUB_EVENT_NAME='workflow_dispatch',DISCOVERY_ONLY='false')
+        flags=patch.dict(os.environ,GITHUB_ACTIONS='true',CX_RUNNER_KIND='github-hosted',GITHUB_REPOSITORY='jiuyuan233/cx-auto',GITHUB_EVENT_NAME='workflow_dispatch',DISCOVERY_ONLY='false')
         flags.start()
         self.addCleanup(flags.stop)
 
-    def test_local_night_is_allowed_without_affecting_actions(self):
-        with patch.dict(os.environ,clear=True):
-            for now in (at(1,48),at(8,14),at(21,0),at(23,59)):
-                self.assertTrue(s.platform_allowed(now))
-                self.assertIsNone(s.admission(now, {'last_tick':now.isoformat()}))
-                self.assertEqual(s.execution_cutoff(now)-now.timestamp(),s.RUN_BUDGET_MIN*60)
-            os.environ['GITHUB_ACTIONS']='true'
-            self.assertFalse(s.platform_allowed(at(1,48)))
-            self.assertTrue(s.admission(at(1,48),{}))
+    def test_local_always_denied(self):
+        with patch.dict(os.environ,clear=True), patch.object(w.requests,'Session') as request, \
+                patch.object(w,'sync_playwright') as browser, patch.object(w,'save_ledger') as write:
+            for now in (at(1,48),at(8,15),at(13,0),at(20,59),at(21,0)):
+                self.assertFalse(s.platform_allowed(now))
+                self.assertIsNotNone(s.admission(now,{}))
+                self.assertEqual(s.execution_cutoff(now),now.timestamp())
+            with self.assertRaises(RuntimeError):
+                w.build_session('mock','mock')
+            w.main()
+            request.assert_not_called()
+            browser.assert_not_called()
+            write.assert_not_called()
 
-    def test_local_discovery_does_not_force_workflow(self):
-        with patch.dict(os.environ,clear=True):
-            os.environ.update(FORCE='true', MANUAL_ALL='true', DISCOVERY_ONLY='true')
-            self.assertFalse(s.discovery_only())
-            self.assertIsNone(s.admission(at(2,0),{}))
-            os.environ['GITHUB_EVENT_NAME']='schedule'
-            self.assertIsNotNone(s.admission(at(2,0),{}))
+    def test_local_force_and_non_hosted_runner_rejected(self):
+        for key,value in [('GITHUB_ACTIONS',''),('CX_RUNNER_KIND','self-hosted'),
+                          ('GITHUB_REPOSITORY','other/repo'),('GITHUB_EVENT_NAME','push')]:
+            with patch.dict(os.environ,{key:value,'FORCE':'true','MANUAL_ALL':'true','DISCOVERY_ONLY':'true'}):
+                self.assertFalse(s.discovery_only())
+                self.assertIsNotNone(s.admission(at(12,0),{}))
 
     def test_whole_day_all_modes(self):
         for event, force, discovery in [('workflow_dispatch','true','false'), ('schedule','false','true'),
-                                         ('schedule','false','false'), ('workflow_run','true','true')]:
+                                         ('schedule','false','false'), ('workflow_dispatch','false','true')]:
             with patch.dict(os.environ, GITHUB_EVENT_NAME=event, FORCE=force, DISCOVERY_ONLY=discovery, MANUAL_ALL='true'):
                 for minute in range(1440):
                     now = at(*divmod(minute,60)).astimezone(timezone.utc)
