@@ -1,6 +1,11 @@
 name: AI 模型单题检测
 on:
   workflow_dispatch:
+    inputs:
+      compare:
+        description: "使用五道自编题对比七个候选模型"
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -37,5 +42,6 @@ jobs:
       - name: 逐模型单次检测
         if: steps.clock.outputs.day == 'true'
         env:
+          COMPARE_MODELS: ${{ inputs.compare }}
           NVIDIA_NIM_API_KEY: ${{ secrets.NVIDIA_NIM_API_KEY }}
         run: python3 scripts/model_check.py
