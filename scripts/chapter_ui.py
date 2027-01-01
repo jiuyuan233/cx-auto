@@ -6,7 +6,8 @@ from urllib.parse import urlsplit
 from playwright.sync_api import Error, TimeoutError as PlaywrightTimeout
 
 EMPTY = re.compile(r'^\s*(?:暂无章节(?:内容)?|暂无课程章节|该课程暂无章节(?:内容)?)[。！!]?\s*$')
-BLOCKED = ('教师未创建完成该测验', '已截止', '未开放', '已过期', '需本人验证')
+BLOCKED = ('教师未创建完成该测验', '教师尚未发布', '测验尚未发布', '测验未创建完成',
+           '已截止', '未开放', '已过期', '需本人验证', '未到开放时间', '不可作答')
 DOC_ERRORS = ('文件已删除', '文件不存在', '资源已删除', '文档转换失败', '文件转换失败',
               '暂不支持预览', '无权限查看', '转码失败', '文档转换中', '正在转换')
 
@@ -47,10 +48,24 @@ def open_node(page, tree, kid):
 
 
 def work_blocker(f):
-    if f.locator('.TiMu').count():
-        return None
-    text = f.locator('body').inner_text(timeout=1500)
-    return next((hint for hint in BLOCKED if hint in text), None)
+    # 只读题目之外的可见提示，避免把题干里的“已截止”误判成平台限制。
+    hint = f.evaluate("""labels => {
+        if (!document.body) return null;
+        const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
+        let n;
+        while((n=walker.nextNode())) {
+            const el=n.parentElement;
+            if (!el || el.closest('.TiMu,script,style,template') || !el.getClientRects().length) continue;
+            const text=n.textContent.trim();
+            if(!text || text.length>180) continue;
+            const hit=labels.find(l=>text.includes(l));
+            if(hit) return hit;
+        }
+        return null;
+    }""",BLOCKED)
+    if hint in BLOCKED[:4]:
+        return BLOCKED[0]
+    return hint
 
 
 def _doc_error(f):

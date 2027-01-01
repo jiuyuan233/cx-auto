@@ -120,3 +120,10 @@ class ChapterTests(unittest.TestCase):
         frame=self.work('<div>已完成</div>')
         self.assertFalse(quiz._matching_result(frame,('1','2','111')))
         self.assertTrue(quiz._matching_result(frame,('1','2','3')))
+
+    def test_blocked_override_without_reading_question_text(self):
+        f=self.work('<div class=TiMu>选项：已截止</div><button>提交</button>')
+        self.assertTrue(quiz.chapter_quiz(f))
+        f.set_content('<div>教师尚未发布</div><div class=TiMu>题目</div><button>提交</button>')
+        self.assertFalse(quiz.chapter_quiz(f))
+        self.assertEqual(ui.work_blocker(f),'教师未创建完成该测验')

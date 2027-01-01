@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import Error, Frame, Locator, Page
 from course_cards import chapter_wrapper
+from chapter_ui import work_blocker
 
 WORK_URL = re.compile(r'/work/|doHomeWorkNew', re.I)
 SUBMIT = ':is(a,button,input):is(.btnSubmit,[onclick*="btnBlueSubmit"]):visible'
@@ -63,6 +64,8 @@ def chapter_quiz(frame):
     if not chapter_wrapper(frame.parent_frame):
         return False
     try:
+        if work_blocker(frame):
+            return False
         return not frame.evaluate("""() => {
             const title = [document.title, ...Array.from(document.querySelectorAll(
                 'h1,h2,.workTitle,.work-title,.mark_title,.Zy_TItle,.firstUlList'), e => e.innerText)].join(' ');

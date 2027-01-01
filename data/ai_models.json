@@ -1,0 +1,24 @@
+{
+  "preferred": [
+    "dsh/kilo-auto/free",
+    "dsh/particle-ai/particle-1:free",
+    "OVH/Qwen3.8-27B",
+    "dsh/upstage/solar-mini-4-5-free",
+    "OVH/gpt-oss-20b",
+    "dsh/prime-intellect/intellect-4:free",
+    "dsh/reflection/beam-contributor",
+    "OVH/Qwen3.6-27B",
+    "OVH/qwen3.6-35b-a3b",
+    "OVH/Qwen3.5-9B",
+    "dsh/nvidia/nemotron-3.5-lightning:free",
+    "dsh/recursive/flint-v1.1:free",
+    "dsh/~recursive/flint-latest:free",
+    "dsh/liquid/lfm-3-1.7b:free"
+  ],
+  "only": [],
+  "disabled": [],
+  "question_attempts": 4,
+  "question_seconds": 35,
+  "quiz_seconds": 120,
+  "quiz_requests": 24
+}

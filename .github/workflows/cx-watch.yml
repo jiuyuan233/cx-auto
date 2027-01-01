@@ -125,16 +125,12 @@ jobs:
           # 读出本次启动生成的 key，经 GITHUB_ENV 传给后续刷课步骤
           KEY=$(python3 -c "import json;print(json.load(open('/tmp/ai-gw-home/settings.json')).get('forwardKey',''))" 2>/dev/null || true)
           if [ -n "$KEY" ]; then
-            # 端点表展开：网关清单里每个免费模型各成一条端点，ai_answer 逐条 failover。
-            # 多车道分散（本地实测 9/10 模型出话）：OpenCode 渠道（deepseek/glm/mimo 等）
-            # 白天额度易耗尽（HTTP429），自动切 EAC/Kilo 等独立额度车道；
-            # 排除实测有地区限制的 jev-1.13-free；清单拉取失败回退已验证模型
-            curl -s -m 10 -H "Authorization: Bearer $KEY" http://127.0.0.1:18900/v1/models > /tmp/ai-gw-models.json
-            DSH_KEY="$KEY" python3 scripts/expand_endpoints.py /tmp/ai-gw-models.json >> "$GITHUB_ENV"
-            echo "AI 端点表已组装：个人直连(NIM/CA 若配)→dsh 车道→OVH 匿名"
+            echo "::add-mask::$KEY"
+            curl -fsS -m 10 -H "Authorization: Bearer $KEY" http://127.0.0.1:18900/v1/models > /tmp/ai-gw-models.json || true
           else
-            echo "dsh 兜底网关 key 生成失败（答题将降级，视频挂机不受影响）"
+            echo "网关暂不可用，保留 OVH 和已配置的 NIM"
           fi
+          DSH_KEY="$KEY" python3 scripts/expand_endpoints.py /tmp/ai-gw-models.json >> "$GITHUB_ENV"
 
       - name: 挂机刷课（tick）
         id: tick

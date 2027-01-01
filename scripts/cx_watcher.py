@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict, deque
+from model_policy import ModelBudget, settings, label, source
 from chapter_ui import document_viewer, empty_catalog, open_node, work_blocker
 from course_cards import card_pages, media_cards, play_media, chapter_wrapper
 from html import unescape
@@ -52,6 +53,7 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 PUSH_FILE = "/tmp/push-message.txt" if on_actions() else os.devnull
 VIDEO_MAX_SEC = int(os.environ.get("VIDEO_MAX_SEC", "7200"))
 SHIFT_END = float("inf")
+MODELS = ModelBudget(settings())
 
 
 def log(msg: str) -> None:
@@ -351,62 +353,61 @@ def ai_answer(question: str, options: list[str], kind: str = "choice", *,
         prompt = (f"用 2-3 句话简短回答以下简答题，内容通顺合理即可，"
                   f"不要输出字母选项。\n题目：{question}")
     now = datetime.now(CST)
-    # 活端点优先：熔断冷冻中的端点排到末尾再试（每 20 分钟解冻重探一次）
-    # ——白天公共池全挂时，首题熔断完毕，后续题目直达 NIM 保底
-    eps = ai_endpoints()
-    live = [e for e in eps if not _ep_frozen(_ep_id(e[0], e[2]))]
-    frozen = [e for e in eps if _ep_frozen(_ep_id(e[0], e[2]))]
-    ordered_eps = live + frozen
-    for idx, (base, key, model) in enumerate(ordered_eps, 1):
-        if time.time() + 40 >= SHIFT_END:
-            return None
-        ep = _ep_id(base, model)
-        if _ep_frozen(ep):
-            continue
-        if not _personal_allow(base, now):
-            log(f"  AI 端点{idx} 日配额已满（{base.split('//')[-1]}），跳过")
-            continue
+    if MODELS.exhausted():
+        return None
+    stop = min(SHIFT_END-40, MODELS.deadline,
+               time.time()+max(5,min(90,int(MODELS.config['question_seconds']))))
+    choices = MODELS.candidates(ai_endpoints(),lambda e: _ep_frozen(_ep_id(e[0], e[2])))
+    choices = [e for e in choices if _personal_allow(e[0],now)]
+    limit = max(1,min(8,int(MODELS.config['question_attempts'])))
+    # 用户没有限定模型时，为直连保底留一个尝试位置。
+    if len(choices)>limit and not MODELS.config['only'] and limit>1:
+        backup = next((e for e in choices[limit:] if source(e[0])=='NIM'),None)
+        if backup and not any(source(e[0])=='NIM' for e in choices[:limit]):
+            choices[limit-1] = backup
+    for endpoint in choices[:limit]:
+        if MODELS.exhausted() or time.time()+1 >= stop:
+            break
+        base,key,model = endpoint
+        ep = _ep_id(base,model)
+        _pace_personal(base)
+        remain = stop-time.time()
+        if remain < 1:
+            break
+        started = MODELS.start(endpoint)
+        _personal_charge(base, now)
         r = None
         try:
-            headers = {"Authorization": f"Bearer {key}"} if key else {}
-            _pace_personal(base)
-            r = requests.post(f"{base}/chat/completions", timeout=25, json={
-                "model": model,
-                "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0,
-                # reasoning 型模型（Qwen3.6/gpt-oss 等）先思考后输出：不传
-                # max_tokens 时部分网关默认上限过小，思考未完即截断、
-                # content 为空；500 覆盖思考+短答案
-                "max_tokens": 500,
-            }, headers=headers)
-            if getattr(r, 'status_code', None) == 429:
-                _ep_fail(ep, 'quota')
-                retry = str(r.headers.get('Retry-After', ''))
-                if retry.isdecimal():
-                    AI_FAIL_BREAKS[ep][1] = max(AI_FAIL_BREAKS[ep][1], time.time()+int(retry))
+            headers = {'Authorization':f'Bearer {key}'} if key else {}
+            timeout = requests.adapters.TimeoutSauce(total=min(13,remain),connect=min(4,remain),read=min(12,remain))
+            r = requests.post(f'{base}/chat/completions', timeout=timeout, json={
+                'model':model, 'messages':[{'role':'user','content':prompt}],
+                'temperature':0, 'max_tokens':500}, headers=headers)
+            status = getattr(r,'status_code',200)
+            if isinstance(status,int) and status != 200:
+                _ep_fail(ep, 'quota' if status == 429 else 'other')
+                if status == 429:
+                    retry = str(r.headers.get('Retry-After',''))
+                    if retry.isdecimal():
+                        AI_FAIL_BREAKS[ep][1] = max(AI_FAIL_BREAKS[ep][1],time.time()+int(retry))
+                MODELS.record(endpoint,started,f'HTTP{status}')
                 continue
-            data = r.json()
-            msg = data["choices"][0]["message"]
-            text = (msg.get("content") or "").strip()
-            # reasoning 是未完成的推理，不能当成最终答案写入或缓存。
-            if text and not usable(text):
-                log(f"  AI 端点{idx} 答案格式不符，尝试下一端点")
-                _personal_charge(base, now)
+            text = (r.json()['choices'][0]['message'].get('content') or '').strip()
+            if not text or not usable(text):
+                _ep_fail(ep)
+                MODELS.record(endpoint,started,'format' if text else 'empty')
                 continue
-            if text:
-                _ep_ok(ep)
-                _personal_charge(base, now)
-                host = base.split("//")[-1].split("/")[0]
-                log(f"  AI 端点{idx} 成功（{host}×{model}）")
-                AI_ANS_CACHE[ck] = text
-                while len(AI_ANS_CACHE) > AI_CACHE_MAX:
-                    AI_ANS_CACHE.pop(next(iter(AI_ANS_CACHE)))
-                return text
-            _ep_fail(ep, _classify_fail(r, Exception("")))
-            log(f"  AI 端点{idx} 空响应")
-        except Exception as e:
-            _ep_fail(ep, _classify_fail(r, e))
-            log(f"  AI 端点{idx} 失败：{type(e).__name__}，HTTP{getattr(r, 'status_code', '?')}")
+            _ep_ok(ep)
+            MODELS.record(endpoint,started,'ok')
+            AI_ANS_CACHE[ck] = text
+            while len(AI_ANS_CACHE) > AI_CACHE_MAX:
+                AI_ANS_CACHE.pop(next(iter(AI_ANS_CACHE)))
+            return text
+        except Exception as exc:
+            failure = 'timeout' if isinstance(exc,requests.Timeout) else _classify_fail(r,exc)
+            _ep_fail(ep,failure)
+            MODELS.record(endpoint,started,'timeout' if failure=='timeout' else 'invalid')
+    log('  本题没有可用答案，停止尝试，保留待办')
     return None
 
 
@@ -450,6 +451,9 @@ def solve_quiz(page: Page, frame: Frame) -> bool:
     log(f"  章节测验：{n} 题")
     filled = 0
     for i in range(n):
+        if filled != i or MODELS.exhausted():
+            log('  本卷存在未完成题或已到请求上限，跳过其余题目，不交卷')
+            break
         if time.time() + 40 >= SHIFT_END:
             return False
         q = timu.nth(i)
@@ -468,6 +472,8 @@ def solve_quiz(page: Page, frame: Frame) -> bool:
                     log(f"  阅读理解含 {len(parts)} 道子题")
                 answered = 0
                 for part, prompt, subkind in parts:
+                    if MODELS.exhausted():
+                        break
                     rows, opts = options(part)
                     if len(opts) < 2:
                         log("  未找到足够的可选项")
@@ -475,8 +481,9 @@ def solve_quiz(page: Page, frame: Frame) -> bool:
                     multiple = subkind == "multiple"
                     ans = ai_answer(prompt, opts, kind="multiple" if multiple else "single")
                     picks = match_options(ans, opts) if ans else []
-                    if select_options(page, rows, picks, multiple):
-                        answered += 1
+                    if not select_options(page, rows, picks, multiple):
+                        break
+                    answered += 1
                 if answered != len(parts):
                     log(f"  已确认选项 {answered}/{len(parts)}，其余未匹配或回读失败")
                     continue
@@ -553,8 +560,9 @@ def solve_node_quizzes(page: Page, deadline_ts: float) -> tuple[int, int]:
                 log(f"  测验 {index} 已切换或不再可答，跳过")
                 continue
             log(f"  处理测验 {index}/{len(works)}")
-            if solve_quiz(page, current):
-                confirmed += 1
+            with MODELS.quiz(deadline_ts):
+                if solve_quiz(page, current):
+                    confirmed += 1
         except Exception as exc:
             log(f"  测验 {index} 页面异常：{type(exc).__name__}，继续下一份")
     return confirmed, len(works)
@@ -638,11 +646,26 @@ def read_article(page, frame, deadline):
     return False
 
 
-def process_node(page, stat, deadline):
+def only_teacher_blocked(page):
+    try:
+        cards = [f for f in page.frames if '/knowledge/cards' in f.url]
+        if not cards or not all(f.evaluate("() => document.readyState === 'complete'") for f in cards):
+            return False
+        wrappers = [f for f in page.frames if chapter_wrapper(f)]
+        return bool(wrappers and not any(media_cards(page).values()) and all(
+            wrapper.child_frames and all('doHomeWorkNew' in child.url and work_blocker(child) == '教师未创建完成该测验'
+                                         for child in wrapper.child_frames) for wrapper in wrappers))
+    except Exception:
+        return False
+
+
+def process_node(page, stat, deadline, slice_end=None, refresh=None):
     if not platform_allowed(datetime.now(CST)):
         return
     only_unpublished = True
     unpublished = 0
+    handled = 0
+    started = time.monotonic()
     for index, count in card_pages(page, deadline):
         if time.time() >= deadline:
             return
@@ -654,6 +677,10 @@ def process_node(page, stat, deadline):
             for frame in cards[kind]:
                 if time.time() >= deadline:
                     return
+                if handled and ((refresh and refresh()) or (slice_end and time.time() >= slice_end)):
+                    log('  已到轮转时间，当前任务卡已结束，剩余任务待下一轮接续')
+                    return 'rotate'
+                handled += 1
                 try:
                     if kind == 'pdf':
                         result = read_courseware(page, frame, deadline, stat['issues'])
@@ -666,6 +693,8 @@ def process_node(page, stat, deadline):
                     result = False
                 if result == 'budget':
                     return
+                if kind == 'video' and result:
+                    log(f'  视频已结束，本节点累计 {time.monotonic()-started:.0f} 秒')
                 if result:
                     stat[{'pdf':'materials','reading':'materials','video':'videos','audio':'audios'}[kind]] += 1
                 else:
@@ -683,12 +712,17 @@ def process_node(page, stat, deadline):
                 if label:
                     log(f'  {label}，不调用模型、不交卷')
                     stat['issues'][label] += 1
+        if only_unpublished and unpublished:
+            log('  本页仅有未发布测验，直接跳过')
+            continue
         confirmed, total = solve_node_quizzes(page, deadline)
         stat['quizzes'] += confirmed
         if total:
             only_unpublished = False
         if total > confirmed:
             stat['issues']['测验未确认'] += total - confirmed
+    if not handled and not unpublished and not any(chapter_wrapper(f) for f in page.frames):
+        log('  当前没有可执行的章节任务，直接继续下一个节点')
     return bool(only_unpublished and unpublished and time.time() < deadline)
 
 
@@ -703,6 +737,8 @@ def run_course(page: Page, session: requests.Session, c: dict, deadline_ts: floa
     if deferred is None:
         deferred = {}
     last_kid = None
+    rotate_after = False
+    baseline = None
     try:
         while time.time() < deadline_ts:
             for attempt in range(2):
@@ -728,6 +764,14 @@ def run_course(page: Page, session: requests.Session, c: dict, deadline_ts: floa
                 log(f"[{c['name']}] 任务点进度 {progress[0]}/{progress[1]}")
             pending = unfinished_nodes(tree)
             stat['left'] = len(pending)
+            if rotate_after:
+                # 只有平台进度增加后才重排同一章节，防止重播未入账视频。
+                if progress and baseline and progress[0] > baseline[0]:
+                    seen.discard(last_kid)
+                else:
+                    stat['issues']['本轮未入账，跳过当前章节'] += 1
+                stat['more'] = any(n['kid'] not in seen for n in pending)
+                return stat
             if last_kid and last_kid not in deferred and any(n['kid'] == last_kid for n in pending):
                 stat['issues']['复查仍有待办的章节'] += 1
             waiting = deferred_nodes(pending, deferred, time.time())
@@ -755,9 +799,17 @@ def run_course(page: Page, session: requests.Session, c: dict, deadline_ts: floa
                 else:
                     stat['issues']['章节卡片加载超时'] += 1
                     continue
-                page.wait_for_timeout(6500)
-                if process_node(page, stat, deadline_ts):
+                # 等卡片容器装载完毕。含视频或文档时给播放器保留初始化时间。
+                page.wait_for_timeout(1600)
+                if not only_teacher_blocked(page):
+                    page.wait_for_timeout(4900)
+                baseline = progress
+                outcome = process_node(page, stat, deadline_ts, slice_end, refresh)
+                if outcome == 'rotate':
+                    rotate_after = True
+                elif outcome is True:
                     deferred[last_kid] = time.time() + 24*3600
+                    log('  仅有教师未发布任务，保留待办，24 小时内不再进入')
             except Exception as exc:
                 stat['issues']['章节页面异常'] += 1
                 log(f'  当前节点异常 {type(exc).__name__}，继续其他章节')
@@ -861,6 +913,7 @@ def main() -> None:
             print('started=true', file=out)
     log(f"到期课程 {len(todo)}/{len(courses)} 门："
         + "、".join(c["name"][:10] for c in todo[:8]))
+    log("AI 已装配模型：" + "、".join(label(e) for e in ai_endpoints()))
     results_by_key = {}
     seen = defaultdict(set)
     queue = deque(todo)
@@ -1016,6 +1069,7 @@ def main() -> None:
         log("常规成功静默轮，无待推内容")
     log(f"本轮: 音频 {snap['audios']} 视频 {snap['videos']} 测验 {snap['quizzes']} 课件 {snap['materials']}，"
         f"处理 {len(results)}/{len(courses)} 门")
+    MODELS.summary()
     # AI 调用控制状态落账：日配额计数 + 临时缓存不落盘
     rt["nim_usage"] = dict(AI_PERSONAL_USAGE)
     rt.pop("ans_cache", None)  # 不把答案写入公开仓库

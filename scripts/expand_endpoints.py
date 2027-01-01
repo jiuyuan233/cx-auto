@@ -17,6 +17,7 @@ env：DSH_KEY / NVIDIA_NIM_API_KEY / AI_ENDPOINTS（已有端点表，可为空�
 """
 import json
 import os
+import re
 import sys
 
 FALLBACK_MODEL = "deepseek-v4.1-flash-free"
@@ -62,15 +63,17 @@ OVH_MODELS = [
 def main() -> None:
     models_file = sys.argv[1] if len(sys.argv) > 1 else "/tmp/ai-gw-models.json"
     key = os.environ.get("DSH_KEY", "")
-    try:
-        with open(models_file, encoding="utf-8") as f:
-            ids = [m["id"] for m in json.load(f).get("data", [])]
-    except Exception as e:
-        print(f"# expand_endpoints: 清单读取失败({e})，回退单模型", file=sys.stderr)
-        ids = [FALLBACK_MODEL]
-    rest = [m for m in ids if m not in EXCLUDE]
+    ids = []
+    if key:
+        try:
+            with open(models_file, encoding='utf-8') as f:
+                ids = [m['id'] for m in json.load(f).get('data', [])]
+        except (OSError, ValueError, TypeError, KeyError):
+            print('# 网关模型列表不可用，保留直连和默认模型',file=sys.stderr)
+    rest = list(dict.fromkeys(m for m in ids if isinstance(m,str) and m not in EXCLUDE
+                             and re.fullmatch(r'[a-zA-Z0-9._:/~+-]{1,128}',m)))
     ordered = [m for m in PREF if m in rest] + [m for m in rest if m not in PREF]
-    if not ordered:
+    if key and not ordered:
         ordered = [FALLBACK_MODEL]
     base = "http://127.0.0.1:18900/v1"
     # 个人 key 保底段（排链尾：公共池活着时不消耗；熔断机制让前序

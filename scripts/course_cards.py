@@ -86,6 +86,7 @@ def play_media(page, frame, kind, deadline, max_seconds=7200):
             task?.catch(()=>{});
         }''', timeout=4000)
         start = changed = time.time()
+        last_log = 0
         last = -1
         while time.time() < min(deadline, start + max_seconds):
             state = media.evaluate('''e=>({t:e.currentTime, duration:Number.isFinite(e.duration)?e.duration:0,
@@ -97,12 +98,14 @@ def play_media(page, frame, kind, deadline, max_seconds=7200):
                 return True
             if state['t'] > last + 0.2:
                 last, changed = state['t'], time.time()
-            elif time.time() - changed > (25 if state['paused'] else 65):
+            elif time.time() - changed >= (20 if state['paused'] else 45):
                 print('  媒体暂停或停滞，保留进度并继续其他任务', flush=True)
                 return False
             remaining = state['duration'] - state['t']
-            print(f"  {kind} {state['t']:.0f}/{state['duration']:.0f}s", flush=True)
-            page.wait_for_timeout(int(1000 * max(0.2, min(15, remaining + 0.4 if remaining > 0 else 3,
+            if time.time()-last_log >= 60 or remaining < 5:
+                print(f"  {kind} {state['t']:.0f}/{state['duration']:.0f}s", flush=True)
+                last_log = time.time()
+            page.wait_for_timeout(int(1000 * max(0.2, min(5, remaining + 0.4 if remaining > 0 else 3,
                                                            deadline - time.time()))))
         return 'budget' if time.time() >= deadline else False
     except Error:
