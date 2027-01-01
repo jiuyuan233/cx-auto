@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict, deque
+from chapter_ui import document_viewer, empty_catalog, open_node, work_blocker
 from course_cards import card_pages, media_cards, play_media, chapter_wrapper
 from html import unescape
 import base64
@@ -167,19 +168,18 @@ def goto_chapter_tree(page: Page) -> Frame:
         page.locator("a:has-text('章节')").first.click(timeout=8000)
     except Exception:
         pass  # 部分课程默认就在章节页
-    page.wait_for_timeout(5000)
-    tree = None
-    for f in page.frames:
-        try:
-            if f.locator(".chapter_item").count():
-                tree = f
-                break
-        except Exception:
-            continue
-    if tree is None:
-        return None  # 无章节内容的课，正常路径不计 err
-    page.wait_for_timeout(2000)
-    return tree
+    for _ in range(24):
+        page.wait_for_timeout(500)
+        for f in page.frames:
+            try:
+                if f.locator('.chapter_item').count():
+                    page.wait_for_timeout(1000)
+                    return f
+            except Exception:
+                continue
+        if empty_catalog(page):
+            return None
+    return None
 
 
 def parse_progress(tree: Frame) -> tuple[int, int] | None:
@@ -219,12 +219,6 @@ def ai_endpoints() -> list[tuple[str, str, str]]:
 # ---------------------------------------------------------------------------
 # AI 调用控制：熔断 / 个人端点日配额 / 答案缓存
 # ---------------------------------------------------------------------------
-# 熔断：同一端点连续失败 3 次冷冻 10 分钟（429/超时型失败快速止损，
-# 后续题目不再逐条撞死车道，failover 直达活端点）
-AI_FAIL_BREAKS: dict[str, list] = {}      # "base|model" → [连续失败数, 冷冻截止ts]
-AI_BREAK_N = 3
-AI_BREAK_SECS = 600
-
 # 个人 key 端点日配额（保底额度防失控保险丝）：跨班经账本 nim_usage 持久化
 AI_PERSONAL_QUOTA = {
     "integrate.api.nvidia.com": int(os.environ.get("NIM_DAILY_LIMIT", "200")),
@@ -248,15 +242,10 @@ def _pace_personal(base: str) -> None:
         _LAST_PERSONAL_REQUEST = time.monotonic()
 
 
-# 熔断：死车道快速止损，后续题目直达活端点。
-# 失败分级：timeout 型（60s 读超时，上游挂起）1 次即熔断 20 分钟；
-# quota 型（429 共享额度耗尽）连续 3 次熔断 10 分钟（额度恢复窗口短）；
-# 其他型按 quota 同款。无分级时链尾保底（NIM）会被 28 条慢失败车道
-# 永远挡住（每条 60s 超时 = 单题烧 28 分钟才轮到保底）——分级熔断让
-# 第 1 题烧完即熔断、后续题目直达活端点
+# 429 首次即退避；超时立即冷却 20 分钟；其他错误连续 3 次才冷却。
 AI_FAIL_BREAKS: dict[str, list] = {}      # "base|model" → [连续失败数, 冷冻截止ts]
 AI_BREAK_N = 3
-AI_BREAK_QUOTA_SECS = 600                 # 429 型：3 连败熔断 10 分钟
+AI_BREAK_QUOTA_SECS = 600                 # 429 首次即冷却，遵守更长的 Retry-After
 AI_BREAK_TIMEOUT_SECS = 1200              # timeout 型：1 次熔断 20 分钟
 
 
@@ -272,7 +261,10 @@ def _ep_frozen(ep: str) -> bool:
 def _ep_fail(ep: str, kind: str = "other") -> None:
     st = AI_FAIL_BREAKS.get(ep) or [0, 0.0]
     st[0] = int(st[0]) + 1
-    if kind == "timeout":
+    if kind == 'quota':
+        AI_FAIL_BREAKS[ep] = [0, time.time() + AI_BREAK_QUOTA_SECS]
+        log('  AI 端点返回 429，暂停该模型 10 分钟')
+    elif kind == "timeout":
         AI_FAIL_BREAKS[ep] = [0, time.time() + AI_BREAK_TIMEOUT_SECS]
         log(f"  AI 熔断 {ep.split('/v1')[0].split('//')[-1]}×{ep.split('|')[-1]} "
             f"20 分钟（读超时 1 次即熔断）")
@@ -366,7 +358,7 @@ def ai_answer(question: str, options: list[str], kind: str = "choice", *,
     frozen = [e for e in eps if _ep_frozen(_ep_id(e[0], e[2]))]
     ordered_eps = live + frozen
     for idx, (base, key, model) in enumerate(ordered_eps, 1):
-        if time.time() + 35 >= SHIFT_END:
+        if time.time() + 40 >= SHIFT_END:
             return None
         ep = _ep_id(base, model)
         if _ep_frozen(ep):
@@ -387,6 +379,12 @@ def ai_answer(question: str, options: list[str], kind: str = "choice", *,
                 # content 为空；500 覆盖思考+短答案
                 "max_tokens": 500,
             }, headers=headers)
+            if getattr(r, 'status_code', None) == 429:
+                _ep_fail(ep, 'quota')
+                retry = str(r.headers.get('Retry-After', ''))
+                if retry.isdecimal():
+                    AI_FAIL_BREAKS[ep][1] = max(AI_FAIL_BREAKS[ep][1], time.time()+int(retry))
+                continue
             data = r.json()
             msg = data["choices"][0]["message"]
             text = (msg.get("content") or "").strip()
@@ -408,13 +406,7 @@ def ai_answer(question: str, options: list[str], kind: str = "choice", *,
             log(f"  AI 端点{idx} 空响应")
         except Exception as e:
             _ep_fail(ep, _classify_fail(r, e))
-            resp = ""
-            try:
-                resp = (r.text or "").replace("\n", " ")[:120]
-            except Exception:
-                pass
-            log(f"  AI 端点{idx} 失败: {str(e)[:70]} | "
-                f"HTTP{getattr(r, 'status_code', '?')} 响应: {resp}")
+            log(f"  AI 端点{idx} 失败：{type(e).__name__}，HTTP{getattr(r, 'status_code', '?')}")
     return None
 
 
@@ -458,7 +450,7 @@ def solve_quiz(page: Page, frame: Frame) -> bool:
     log(f"  章节测验：{n} 题")
     filled = 0
     for i in range(n):
-        if time.time() + 35 >= SHIFT_END:
+        if time.time() + 40 >= SHIFT_END:
             return False
         q = timu.nth(i)
         try:
@@ -505,7 +497,7 @@ def solve_quiz(page: Page, frame: Frame) -> bool:
             filled += 1
         except Exception as e:
             log(f"  Q{i+1} 填写失败: {str(e)[:80]}")
-    if filled != n or timu.count() != n or time.time()+20 >= SHIFT_END:
+    if filled != n or timu.count() != n or time.time()+40 >= SHIFT_END:
         log(f"  测验未交：填 {filled} 跳 {n-filled}，未全部答完或题目已变化")
         return False
     try:
@@ -533,7 +525,7 @@ def solve_node_quizzes(page: Page, deadline_ts: float) -> tuple[int, int]:
         ready = 0
         for wrapper in wrappers:
             try:
-                if any('selectWorkQuestionYiPiYue' in f.url or
+                if any('selectWorkQuestionYiPiYue' in f.url or work_blocker(f) or
                        (f.locator('.TiMu:visible').count() and
                         (has_receipt(f) or submit_button(f, allow_disabled=True) is not None))
                        for f in wrapper.child_frames):
@@ -568,34 +560,17 @@ def solve_node_quizzes(page: Page, deadline_ts: float) -> tuple[int, int]:
     return confirmed, len(works)
 
 
-def read_courseware(page: Page, frame: Frame, deadline_ts: float) -> bool | str:
+def read_courseware(page: Page, frame: Frame, deadline_ts: float, issues=None) -> bool | str:
     """优先浏览实际文档 iframe，不能把外层工具栏当作课件。"""
     try:
         frame.frame_element().scroll_into_view_if_needed(timeout=3500)
-        viewer = None
-        for _ in range(24):
+        viewer, reason = document_viewer(page, frame, deadline_ts)
+        if viewer is None:
             if time.time() >= deadline_ts:
                 return 'budget'
-            viewers = []
-            stack = list(frame.child_frames)
-            while stack:
-                sub = stack.pop()
-                if sub.is_detached() or not sub.frame_element().is_visible():
-                    continue
-                stack.extend(sub.child_frames)
-                if '/screen/' in sub.url:
-                    viewers.insert(0, sub)
-                elif sub.locator('canvas, .page, .pdfViewer, [data-page-number], .slide, article').count():
-                    viewers.append(sub)
-            if viewers:
-                viewer = viewers[0]
-                break
-            if not frame.locator('iframe').count() and frame.locator('canvas,article,img,.page,.slide').count():
-                viewer = frame
-                break
-            page.wait_for_timeout(500)
-        if viewer is None:
-            log('  未发现已加载的文档查看器')
+            log(f'  课件：{reason}')
+            if issues is not None:
+                issues[reason] += 1
             return False
         pos = 0
         last_report = 0
@@ -607,7 +582,7 @@ def read_courseware(page: Page, frame: Frame, deadline_ts: float) -> bool | str:
                     (b.scrollHeight-b.clientHeight)-(a.scrollHeight-a.clientHeight))[0];
                 if (!doc) return [0,0,0,0,0,false];
                 doc.scrollTop = y;
-                const content = !!document.querySelector('canvas,.page,.slide,article,[data-page-number]');
+                const content = !!document.querySelector('canvas,.page,.slide,article,[data-page-number],.pdfViewer');
                 return [doc.scrollTop,doc.scrollHeight,doc.clientHeight,document.images.length,
                     [...document.images].filter(e=>e.complete && e.naturalWidth>0).length,content];
             }""", pos)
@@ -619,7 +594,11 @@ def read_courseware(page: Page, frame: Frame, deadline_ts: float) -> bool | str:
                 last_report = time.time()
             page.wait_for_timeout(1000)
             if top + viewport >= height - 2:
-                if viewer.evaluate('() => document.scrollingElement.scrollHeight') > height + 2 and top > 0 and viewer.evaluate('() => window.scrollY') > 0:
+                remaining = viewer.evaluate("""() => Math.max(0,...[document.scrollingElement,
+                    ...document.querySelectorAll('#viewerContainer,.pdfViewer,.reader-content,.scroll-container')]
+                    .filter(e=>e && e.clientHeight>0).map(e=>e.scrollHeight-e.clientHeight))""")
+                if remaining > top + 2:
+                    pos = top + max(1, int(viewport * 0.9))
                     continue
                 log(f'  课件已浏览到底，图像加载 {loaded}/{images}')
                 page.wait_for_timeout(1800)
@@ -662,18 +641,22 @@ def read_article(page, frame, deadline):
 def process_node(page, stat, deadline):
     if not platform_allowed(datetime.now(CST)):
         return
+    only_unpublished = True
+    unpublished = 0
     for index, count in card_pages(page, deadline):
         if time.time() >= deadline:
             return
         cards = media_cards(page, stat['issues'])
         log(f"  页签 {index}/{count} 待处理视频 {len(cards['video'])}、文档 {len(cards['pdf'])}、图文 {len(cards['reading'])}")
+        if any(cards.values()) or not any(chapter_wrapper(f) for f in page.frames):
+            only_unpublished = False
         for kind in ('pdf', 'reading', 'video'):
             for frame in cards[kind]:
                 if time.time() >= deadline:
                     return
                 try:
                     if kind == 'pdf':
-                        result = read_courseware(page, frame, deadline)
+                        result = read_courseware(page, frame, deadline, stat['issues'])
                     elif kind == 'reading':
                         result = read_article(page, frame, deadline)
                     else:
@@ -686,29 +669,39 @@ def process_node(page, stat, deadline):
                 if result:
                     stat[{'pdf':'materials','reading':'materials','video':'videos','audio':'audios'}[kind]] += 1
                 else:
-                    stat['issues']['媒体或文档未完成'] += 1
-        for f in page.frames:
-            if chapter_wrapper(f.parent_frame) and 'doHomeWorkNew' in f.url and not f.locator('.TiMu').count():
-                text = f.locator('body').inner_text(timeout=1500)
-                for label in ('教师未创建完成该测验', '已截止', '未开放', '已过期', '需本人验证'):
-                    if label in text:
-                        log(f'  {label}，跳过该测验')
-                        stat['issues'][label] += 1
-                        break
+                    stat['issues'][{'video':'视频未播放完','pdf':'课件未读完','reading':'图文未读完'}[kind]] += 1
+        for wrapper in [f for f in page.frames if chapter_wrapper(f)]:
+            children = [f for f in wrapper.child_frames if 'doHomeWorkNew' in f.url]
+            if not children:
+                only_unpublished = False
+            for f in children:
+                label = work_blocker(f)
+                if label == '教师未创建完成该测验':
+                    unpublished += 1
+                else:
+                    only_unpublished = False
+                if label:
+                    log(f'  {label}，不调用模型、不交卷')
+                    stat['issues'][label] += 1
         confirmed, total = solve_node_quizzes(page, deadline)
         stat['quizzes'] += confirmed
+        if total:
+            only_unpublished = False
         if total > confirmed:
             stat['issues']['测验未确认'] += total - confirmed
+    return bool(only_unpublished and unpublished and time.time() < deadline)
 
 
 def run_course(page: Page, session: requests.Session, c: dict, deadline_ts: float,
-               cursor: str = '', seen=None, slice_end=None, refresh=None) -> dict:
+               cursor: str = '', seen=None, slice_end=None, refresh=None, deferred=None) -> dict:
     """按节点轮转，单个长任务允许用完本节点的实际时长。每个节点只尝试一次。"""
     stat = {'course': c['name'], 'videos': 0, 'audios': 0, 'quizzes': 0,
             'materials': 0, 'left': None, 'done_pt': None, 'total_pt': None,
             'err': '', 'issues': Counter(), 'cursor': cursor, 'more': False}
     if seen is None:
         seen = set()
+    if deferred is None:
+        deferred = {}
     last_kid = None
     try:
         while time.time() < deadline_ts:
@@ -716,15 +709,16 @@ def run_course(page: Page, session: requests.Session, c: dict, deadline_ts: floa
                 try:
                     page.goto(course_stu_url(session, c), wait_until='domcontentloaded', timeout=45000)
                     tree = goto_chapter_tree(page)
-                    if tree or any(f.get_by_text('暂无章节', exact=True).count() for f in page.frames):
+                    if tree or empty_catalog(page):
                         break
                 except Exception:
                     if attempt:
                         raise
                 page.wait_for_timeout(2000)
             if tree is None:
-                if any(f.get_by_text('暂无章节', exact=True).count() for f in page.frames):
+                if empty_catalog(page):
                     stat['left'] = 0
+                    log(f"[{c['name']}] 平台明确显示暂无章节内容")
                 else:
                     stat['err'] = '未加载章节目录'
                 return stat
@@ -734,8 +728,12 @@ def run_course(page: Page, session: requests.Session, c: dict, deadline_ts: floa
                 log(f"[{c['name']}] 任务点进度 {progress[0]}/{progress[1]}")
             pending = unfinished_nodes(tree)
             stat['left'] = len(pending)
-            if last_kid and any(n['kid'] == last_kid for n in pending):
+            if last_kid and last_kid not in deferred and any(n['kid'] == last_kid for n in pending):
                 stat['issues']['复查仍有待办的章节'] += 1
+            waiting = deferred_nodes(pending, deferred, time.time())
+            for kid in waiting - seen:
+                stat['issues']['待教师发布，稍后复查'] += 1
+            seen.update(waiting)
             nodes = rotate_nodes(pending, stat['cursor'], seen)
             if not nodes:
                 return stat
@@ -747,9 +745,19 @@ def run_course(page: Page, session: requests.Session, c: dict, deadline_ts: floa
             seen.add(last_kid)
             log(f"→ 节点 {node['title'][:30]}，本班候选 {len(nodes)} 个")
             try:
-                tree.locator(f'.chapter_item[id="cur{last_kid}"]').first.click(timeout=6000)
+                if not open_node(page, tree, last_kid):
+                    stat['issues']['章节入口不可点击'] += 1
+                    continue
+                for _ in range(30):
+                    if any('/knowledge/cards' in f.url for f in page.frames):
+                        break
+                    page.wait_for_timeout(500)
+                else:
+                    stat['issues']['章节卡片加载超时'] += 1
+                    continue
                 page.wait_for_timeout(6500)
-                process_node(page, stat, deadline_ts)
+                if process_node(page, stat, deadline_ts):
+                    deferred[last_kid] = time.time() + 24*3600
             except Exception as exc:
                 stat['issues']['章节页面异常'] += 1
                 log(f'  当前节点异常 {type(exc).__name__}，继续其他章节')
@@ -757,6 +765,15 @@ def run_course(page: Page, session: requests.Session, c: dict, deadline_ts: floa
         stat['err'] = '课程访问失败 ' + type(exc).__name__
         log(f"[{c['name']}] {stat['err']}")
     return stat
+
+
+def deferred_nodes(pending, deferred, now):
+    """只延后无其他可做任务且教师明确未发布的节点。不从平台待办中扣除。"""
+    present = {n['kid'] for n in pending}
+    for kid in list(deferred):
+        if kid not in present or deferred[kid] <= now:
+            del deferred[kid]
+    return set(deferred)
 
 
 def rotate_nodes(pending, cursor, seen):
@@ -883,7 +900,8 @@ def main() -> None:
             prev_done = prev.get("done")
             prev_left = prev.get("left")
             stat = run_course(page, session, c, deadline, rt.setdefault('cursor', {}).get(k,''),
-                              seen[k], time.time()+15*60, refresh)
+                              seen[k], time.time()+15*60, refresh,
+                              rt.setdefault('teacher_retry', {}).setdefault(k, {}))
             rt['cursor'][k] = stat.pop('cursor')
             if stat.pop('more'):
                 queue.append(c)

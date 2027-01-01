@@ -77,7 +77,6 @@ def find_works(frames: list[Frame]) -> dict:
     """同一章节可有多份作业，已批阅页也有 .TiMu，绝不能作为待交页。"""
     works = {}
     for f in frames:
-        path = urlsplit(f.url).path
         if not chapter_quiz(f):
             continue
         try:
@@ -256,7 +255,31 @@ def _confirm(f: Frame) -> Locator | None:
     return None
 
 
-def submit_quiz(page: Page, frame: Frame, timeout: float = 12) -> bool:
+def _matching_result(target, original):
+    if target is None or target.is_detached():
+        return False
+    current = work_key(target)
+    if isinstance(original, tuple) and isinstance(current, tuple):
+        if any(a and b and a != b for a, b in zip(original, current)):
+            return False
+    return has_receipt(target)
+
+
+def _submission_blocked(frame):
+    # 只读可见反馈，不采集题目、答案、链接或验证码。
+    return frame.evaluate("""() => {
+        const hints = ['提交失败','请刷新页面后重试','请完成验证','验证码错误','作业已截止','请先完成作答'];
+        const notices = document.querySelectorAll('#popcontent,.toast,.popDiv,[role=alert],.layui-layer-content');
+        for(const el of notices) {
+            if(!el.getClientRects().length || el.closest('.TiMu')) continue;
+            const hint = hints.find(h => el.innerText.includes(h));
+            if(hint) return hint;
+        }
+        return null;
+    }""")
+
+
+def submit_quiz(page: Page, frame: Frame, timeout: float = 25) -> bool:
     """点击一次主按钮、至多一次弹窗，等待目标 work 内的提交回执。"""
     if not chapter_quiz(frame):
         return False
@@ -276,9 +299,13 @@ def submit_quiz(page: Page, frame: Frame, timeout: float = 12) -> bool:
     # 限定到原 iframe 的宿主，不能用别的已完成作业作为本次回执。
     siblings = set(page.frames)
     parent = frame.parent_frame
+    original = work_key(frame)
+    wrapper = parent.frame_element()
+    # 仅观察提交前就已确定的任务卡，其他作业的完成状态不是本卷回执。
+    card = wrapper.evaluate_handle("e => e.closest('.ans-attach-ct')")
     if not chapter_quiz(frame):
         return False
-    btn.click(timeout=4000)
+    btn.click(timeout=4000, no_wait_after=True)
     deadline = time.monotonic() + timeout
     confirmed = False
     while time.monotonic() < deadline:
@@ -288,8 +315,17 @@ def submit_quiz(page: Page, frame: Frame, timeout: float = 12) -> bool:
                 replacements = [f for f in page.frames if f not in siblings and WORK_URL.search(f.url)
                                 and f.parent_frame is parent]
                 target = replacements[0] if len(replacements) == 1 else None
-            if target and has_receipt(target):
+            if _matching_result(target, original):
                 return True
+            if card.evaluate("e => !!e && e.isConnected && e.classList.contains('ans-job-finished')"):
+                print('  原测验任务卡已转为完成', flush=True)
+                return True
+            for f in (target, page.main_frame):
+                if f and not f.is_detached():
+                    hint = _submission_blocked(f)
+                    if hint:
+                        print(f'  平台交卷提示：{hint}，不重试', flush=True)
+                        return False
             if not confirmed:
                 for f in chain:
                     if f.is_detached():
@@ -297,7 +333,7 @@ def submit_quiz(page: Page, frame: Frame, timeout: float = 12) -> bool:
                     ok = _confirm(f)
                     if ok is not None:
                         confirmed = True  # 导航时即使 click 抛错也不再重复点击
-                        ok.click(timeout=3000)
+                        ok.click(timeout=3000, no_wait_after=True)
                         break
         except Error:
             # 交卷常伴随 work 页面导航，等新文档稳定后再检查。
