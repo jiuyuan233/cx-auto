@@ -1,0 +1,41 @@
+name: AI 模型单题检测
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cx-model-check
+  cancel-in-progress: false
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 北京时间检查
+        id: clock
+        run: |
+          python3 - <<'PY'
+          import os,sys
+          sys.path.insert(0,'scripts')
+          from scheduler import daytime, CST, datetime
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              print('day='+str(daytime(datetime.now(CST))).lower(), file=f)
+          PY
+      - name: 启动与课程工作流相同的网关
+        if: steps.clock.outputs.day == 'true'
+        run: |
+          python3 -m pip install requests
+          cd vendor/dsh-gateway
+          npm install --no-audit --no-fund || true
+          npm i -g bun --no-audit --no-fund || true
+          export OUR_FREE_MODEL_BUN="$(command -v bun || true)"
+          node packages/standalone/cli.mjs --data-dir /tmp/ai-gw-home >/tmp/model-check.log 2>&1 &
+          sleep 15
+      - name: 逐模型单次检测
+        if: steps.clock.outputs.day == 'true'
+        env:
+          NVIDIA_NIM_API_KEY: ${{ secrets.NVIDIA_NIM_API_KEY }}
+        run: python3 scripts/model_check.py
