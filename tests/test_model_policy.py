@@ -61,18 +61,29 @@ class ModelTests(unittest.TestCase):
                 post.return_value.json.return_value={'choices':[{'message':{'content':answer}}]}
                 self.assertEqual(model_check.probe('mock','','m'),expected)
 
-    def test_long_node_yields_between_videos(self):
+    def test_long_node_keeps_all_videos(self):
         p=Mock(frames=[])
         cards=dict(video=[Mock(),Mock(),Mock()],pdf=[],reading=[])
         stat=dict(issues=Counter(),videos=0,quizzes=0)
         with patch.object(w,'card_pages',return_value=[(1,1)]),patch.object(w,'media_cards',return_value=cards),patch.object(w,'platform_allowed',return_value=True),patch.object(w,'play_media',return_value=True) as play:
-            self.assertEqual(w.process_node(p,stat,time.time()+30,time.time()-1),'rotate')
-            play.assert_called_once()
-            self.assertEqual(stat['videos'],1)
+            self.assertFalse(w.process_node(p,stat,time.time()+30))
+            self.assertEqual(play.call_count,3)
+            self.assertEqual(stat['videos'],3)
 
     def test_failed_video_not_requeued(self):
         p=Mock();p.frames=[Mock(url='https://test.invalid/knowledge/cards')]
-        for done,again in [(4,False),(5,True)]:
-            with patch.object(w,'course_stu_url',return_value='mock'),patch.object(w,'goto_chapter_tree',return_value=Mock()),patch.object(w,'parse_progress',side_effect=[(4,10),(done,10)]),patch.object(w,'unfinished_nodes',return_value=[dict(kid='1',title='test')]),patch.object(w,'open_node',return_value=True),patch.object(w,'process_node',return_value='rotate'):
-                result=w.run_course(p,None,dict(name='test'),time.time()+30)
-                self.assertEqual(result['more'],again)
+        with patch.object(w,'course_stu_url',return_value='mock'),patch.object(w,'goto_chapter_tree',return_value=Mock()),patch.object(w,'parse_progress',side_effect=[(4,10),(4,10)]),patch.object(w,'unfinished_nodes',return_value=[dict(kid='1',title='test')]),patch.object(w,'open_node',return_value=True),patch.object(w,'process_node',return_value=False) as process:
+            result=w.run_course(p,None,dict(name='test'),time.time()+30)
+            self.assertFalse(result['more'])
+            process.assert_called_once()
+            self.assertEqual(result['left'],1)
+
+    def test_first_choice_and_ovh_cooldown(self):
+        pool=policy.ModelBudget(policy.settings())
+        routes=[(ex.OVH_BASE,'','Qwen3.8-27B'),('http://127.0.0.1:18900/v1','','upstage/solar-mini-4-5-free'),('http://127.0.0.1:18900/v1','','kilo-auto/free')]
+        with patch.object(policy.time,'monotonic',return_value=1):
+            self.assertEqual(pool.candidates(routes[::-1],lambda e:False),routes)
+            pool.start(routes[0])
+            self.assertEqual(pool.candidates(routes,lambda e:False),routes[1:])
+        with patch.object(policy.time,'monotonic',return_value=32):
+            self.assertEqual(pool.candidates(routes,lambda e:False),routes)

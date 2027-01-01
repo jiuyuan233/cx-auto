@@ -4,24 +4,93 @@ from urllib.parse import urlsplit
 from playwright.sync_api import Error
 
 
-TABS = '.prev_ul li[id^=dct]'
+TABS = '.prev_ul li[id^=dct], li[id^=dct][onclick*="changeDisplayContent"]'
+
+
+def page_ids(page):
+    ids = page.locator(TABS).evaluate_all(
+        'els => els.map(e => e.id).filter(id => /^dct[0-9]+$/.test(id))')
+    return sorted(set(ids), key=lambda name: int(name[3:]))
+
+
+def _ready_cards(page):
+    for f in page.frames:
+        if '/knowledge/cards' not in urlsplit(f.url).path:
+            continue
+        try:
+            if f.parent_frame and not f.frame_element().is_visible():
+                continue
+            if f.evaluate("() => document.readyState === 'complete' && !!document.body"):
+                return True
+        except Error:
+            continue
+    return False
+
+
+def chapter_shell(page):
+    return (urlsplit(page.url).path.rstrip('/').endswith('/mycourse/studentstudy')
+            and page.evaluate("() => document.readyState === 'complete' && !!document.body"))
+
+
+def _ready_page(page):
+    if any('/knowledge/cards' in urlsplit(f.url).path for f in page.frames):
+        return _ready_cards(page)
+    return chapter_shell(page)
 
 
 def card_pages(page, deadline):
-    tabs = page.locator(TABS)
-    ids = tabs.evaluate_all('els => els.map(e => e.id).filter(id => /^dct[0-9]+$/.test(id))')
-    if not ids:
-        yield 1, 1
-        return
-    for number, name in enumerate(dict.fromkeys(ids), 1):
-        if time.time() >= deadline:
+    """目录无任务数的章节也按顺序访问。切换后重读页签，兼容异步增加的 2、3 页。"""
+    visited = set()
+    while time.time() < deadline:
+        ids = page_ids(page)
+        if not ids and not visited:
+            # 没有数字导航的单页章节，仍要等待网页本身加载。
+            if not _ready_page(page):
+                print('  单页章节正文未就绪，留待复核', flush=True)
+                return
+            page.wait_for_timeout(2500)
+            if page_ids(page):
+                continue
+            if time.time() >= deadline:
+                return
+            yield 1, 1
+            visited.add('dct1')
+            continue
+        pending = [name for name in ids if name not in visited]
+        if not pending:
             return
-        tab = page.locator(f'.prev_ul li#{name}').first
-        if not tab.evaluate("e=>e.classList.contains('active')", timeout=3000):
-            tab.click(timeout=5000)
-            page.locator(f'.prev_ul li#{name}.active').wait_for(timeout=5000)
-            page.wait_for_timeout(5000)
-        yield number, len(ids)
+        name = pending[0]
+        visited.add(name)
+        tab = page.locator(f'li#{name}:visible').first
+        if len(ids) == 1 and _ready_page(page) and not tab.count():
+            yield 1, 1
+            continue
+        try:
+            tab.wait_for(state='visible', timeout=3000)
+            if not tab.evaluate("e=>e.classList.contains('active')", timeout=2000):
+                tab.click(timeout=5000)
+                page.locator(f'li#{name}.active').first.wait_for(state='attached',timeout=5500)
+                page.wait_for_timeout(1200)
+            for _ in range(20):
+                if time.time() >= deadline:
+                    return
+                if _ready_page(page):
+                    break
+                page.wait_for_timeout(400)
+            else:
+                print(f'  页签 {name} 正文未加载，继续下一页',flush=True)
+                continue
+            # 只有平台页面自然加载，不请求任何进度接口。
+            page.wait_for_timeout(3800)
+            if time.time() >= deadline:
+                return
+            if not _ready_page(page) or not page.locator(f'li#{name}.active').count():
+                print(f'  页签 {name} 未稳定，继续下一页',flush=True)
+                continue
+        except Error as exc:
+            print(f'  页签 {name} 切换失败 {type(exc).__name__}，继续下一页',flush=True)
+            continue
+        yield ids.index(name)+1, len(ids)
 
 
 def pending_card(frame):
@@ -29,6 +98,8 @@ def pending_card(frame):
     if not frame.parent_frame or not urlsplit(frame.parent_frame.url).path.rstrip('/').endswith('/knowledge/cards'):
         return False
     try:
+        if frame.parent_frame.parent_frame and not frame.parent_frame.frame_element().is_visible():
+            return False
         owner = frame.frame_element()
         return owner.evaluate('''e => {
             const card = e.closest('.ans-attach-ct');
@@ -65,7 +136,7 @@ def media_cards(page, issues=None):
     return cards
 
 
-def play_media(page, frame, kind, deadline, max_seconds=7200):
+def play_media(page, frame, kind, deadline, max_seconds=0):
     """只启动一个播放器，按实际 ended 事件计数。超时、暂停或停滞时退出。"""
     if kind not in ('audio', 'video'):
         raise ValueError(kind)
@@ -88,7 +159,8 @@ def play_media(page, frame, kind, deadline, max_seconds=7200):
         start = changed = time.time()
         last_log = 0
         last = -1
-        while time.time() < min(deadline, start + max_seconds):
+        stop = min(deadline, start+max_seconds) if max_seconds > 0 else deadline
+        while time.time() < stop:
             state = media.evaluate('''e=>({t:e.currentTime, duration:Number.isFinite(e.duration)?e.duration:0,
                 ended:e.ended, paused:e.paused, error:!!e.error})''', timeout=3500)
             if state['error']:

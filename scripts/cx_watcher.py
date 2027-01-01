@@ -23,7 +23,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict, deque
 from model_policy import ModelBudget, settings, label, source
 from chapter_ui import document_viewer, empty_catalog, open_node, work_blocker
-from course_cards import card_pages, media_cards, play_media, chapter_wrapper
+from course_cards import chapter_shell, page_ids, card_pages, media_cards, play_media, chapter_wrapper
 from html import unescape
 import base64
 import hashlib
@@ -51,7 +51,7 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36")
 
 PUSH_FILE = "/tmp/push-message.txt" if on_actions() else os.devnull
-VIDEO_MAX_SEC = int(os.environ.get("VIDEO_MAX_SEC", "7200"))
+VIDEO_MAX_SEC = int(os.environ.get("VIDEO_MAX_SEC", "0"))  # 默认只受班次截止和停滞检查限制
 SHIFT_END = float("inf")
 MODELS = ModelBudget(settings())
 
@@ -195,7 +195,8 @@ def unfinished_nodes(tree: Frame) -> list[dict]:
     """章节树里未完成节点（同块内无 icon_yiwanc）。"""
     return tree.locator('.chapter_item[id^=cur]').evaluate_all(r"""els => els
         .filter(e => /^cur[0-9]+$/.test(e.id) && !e.querySelector('.icon_yiwanc'))
-        .map(e => ({kid: e.id.slice(3), title: e.title || e.innerText.trim().slice(0,60)}))""")
+        .map(e => ({kid: e.id.slice(3), title: e.title || e.innerText.trim().slice(0,60),
+             ...(e.querySelector('.catalog_task')?.innerText.trim() === '0' ? {visit_only:true} : {})}))""")
 
 
 # ---------------------------------------------------------------------------
@@ -659,17 +660,21 @@ def only_teacher_blocked(page):
         return False
 
 
-def process_node(page, stat, deadline, slice_end=None, refresh=None):
+def process_node(page, stat, deadline):
     if not platform_allowed(datetime.now(CST)):
         return
     only_unpublished = True
     unpublished = 0
-    handled = 0
     started = time.monotonic()
+    pages_seen = 0
+    pages_expected = 1
     for index, count in card_pages(page, deadline):
         if time.time() >= deadline:
             return
+        pages_seen += 1
+        pages_expected = max(pages_expected, count)
         cards = media_cards(page, stat['issues'])
+        page_has_media = any(cards.values())
         log(f"  页签 {index}/{count} 待处理视频 {len(cards['video'])}、文档 {len(cards['pdf'])}、图文 {len(cards['reading'])}")
         if any(cards.values()) or not any(chapter_wrapper(f) for f in page.frames):
             only_unpublished = False
@@ -677,10 +682,6 @@ def process_node(page, stat, deadline, slice_end=None, refresh=None):
             for frame in cards[kind]:
                 if time.time() >= deadline:
                     return
-                if handled and ((refresh and refresh()) or (slice_end and time.time() >= slice_end)):
-                    log('  已到轮转时间，当前任务卡已结束，剩余任务待下一轮接续')
-                    return 'rotate'
-                handled += 1
                 try:
                     if kind == 'pdf':
                         result = read_courseware(page, frame, deadline, stat['issues'])
@@ -721,8 +722,12 @@ def process_node(page, stat, deadline, slice_end=None, refresh=None):
             only_unpublished = False
         if total > confirmed:
             stat['issues']['测验未确认'] += total - confirmed
-    if not handled and not unpublished and not any(chapter_wrapper(f) for f in page.frames):
-        log('  当前没有可执行的章节任务，直接继续下一个节点')
+        if not page_has_media and not total and not any(chapter_wrapper(f) for f in page.frames):
+            log(f'  页签 {index}/{count} 无独立任务卡，已打开，完成状态以目录复核为准')
+    if pages_seen < pages_expected:
+        stat['issues']['分页未完整加载'] += 1
+        log(f'  本节实际就绪 {pages_seen}/{pages_expected} 页，下班复核')
+        return None
     return bool(only_unpublished and unpublished and time.time() < deadline)
 
 
@@ -737,8 +742,7 @@ def run_course(page: Page, session: requests.Session, c: dict, deadline_ts: floa
     if deferred is None:
         deferred = {}
     last_kid = None
-    rotate_after = False
-    baseline = None
+    checked_pages = False
     try:
         while time.time() < deadline_ts:
             for attempt in range(2):
@@ -764,14 +768,14 @@ def run_course(page: Page, session: requests.Session, c: dict, deadline_ts: floa
                 log(f"[{c['name']}] 任务点进度 {progress[0]}/{progress[1]}")
             pending = unfinished_nodes(tree)
             stat['left'] = len(pending)
-            if rotate_after:
-                # 只有平台进度增加后才重排同一章节，防止重播未入账视频。
-                if progress and baseline and progress[0] > baseline[0]:
-                    seen.discard(last_kid)
+            if last_kid and checked_pages:
+                if any(n['kid'] == last_kid for n in pending):
+                    log('  已访问章节分页，目录尚未显示完成，本班不重复打开')
+                elif tree.locator(f'#cur{last_kid} .icon_yiwanc').count():
+                    log('  目录复核：本章节已显示完成标记')
                 else:
-                    stat['issues']['本轮未入账，跳过当前章节'] += 1
-                stat['more'] = any(n['kid'] not in seen for n in pending)
-                return stat
+                    log('  目录未找到原章节，不计作已完成')
+            checked_pages = False
             if last_kid and last_kid not in deferred and any(n['kid'] == last_kid for n in pending):
                 stat['issues']['复查仍有待办的章节'] += 1
             waiting = deferred_nodes(pending, deferred, time.time())
@@ -793,7 +797,7 @@ def run_course(page: Page, session: requests.Session, c: dict, deadline_ts: floa
                     stat['issues']['章节入口不可点击'] += 1
                     continue
                 for _ in range(30):
-                    if any('/knowledge/cards' in f.url for f in page.frames):
+                    if any('/knowledge/cards' in f.url for f in page.frames) or page_ids(page) or chapter_shell(page):
                         break
                     page.wait_for_timeout(500)
                 else:
@@ -803,11 +807,9 @@ def run_course(page: Page, session: requests.Session, c: dict, deadline_ts: floa
                 page.wait_for_timeout(1600)
                 if not only_teacher_blocked(page):
                     page.wait_for_timeout(4900)
-                baseline = progress
-                outcome = process_node(page, stat, deadline_ts, slice_end, refresh)
-                if outcome == 'rotate':
-                    rotate_after = True
-                elif outcome is True:
+                outcome = process_node(page, stat, deadline_ts)
+                checked_pages = outcome is not None and time.time() < deadline_ts
+                if outcome is True and not node.get('visit_only'):
                     deferred[last_kid] = time.time() + 24*3600
                     log('  仅有教师未发布任务，保留待办，24 小时内不再进入')
             except Exception as exc:
@@ -820,8 +822,8 @@ def run_course(page: Page, session: requests.Session, c: dict, deadline_ts: floa
 
 
 def deferred_nodes(pending, deferred, now):
-    """只延后无其他可做任务且教师明确未发布的节点。不从平台待办中扣除。"""
-    present = {n['kid'] for n in pending}
+    """只有老师明确未发布的节点可延后。目录零任务无完成勾的页面仍需自然访问。"""
+    present = {n['kid'] for n in pending if not n.get('visit_only')}
     for kid in list(deferred):
         if kid not in present or deferred[kid] <= now:
             del deferred[kid]

@@ -1,9 +1,9 @@
 {
   "preferred": [
-    "dsh/kilo-auto/free",
-    "dsh/particle-ai/particle-1:free",
     "OVH/Qwen3.8-27B",
     "dsh/upstage/solar-mini-4-5-free",
+    "dsh/kilo-auto/free",
+    "dsh/particle-ai/particle-1:free",
     "OVH/gpt-oss-20b",
     "dsh/prime-intellect/intellect-4:free",
     "dsh/reflection/beam-contributor",

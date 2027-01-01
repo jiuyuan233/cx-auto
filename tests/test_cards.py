@@ -31,6 +31,7 @@ class CardTests(unittest.TestCase):
         self.page.route('**/*', lambda r: r.fulfill(body='<body></body>', content_type='text/html'))
 
     def test_multiple_pages(self):
+        self.page.goto('https://test.invalid/mooc-ans/knowledge/cards')
         self.page.set_content('''<ul class=prev_ul><li id=dct1 class=active>1</li>
             <li id=dct2 onclick="dct1.className='';this.className='active'">2</li></ul>''')
         with patch.object(self.page, 'wait_for_timeout'):
@@ -105,3 +106,48 @@ class CardTests(unittest.TestCase):
         self.page.set_content('<div class="ans-attach-ct"><i class=ans-job-icon></i><iframe src="https://test.invalid/ananas/modules/video/index.html"></iframe></div>')
         self.assertFalse(any(cc.media_cards(self.page).values()))
         self.assertFalse(hasattr(w,'check_assignments'))
+
+    def test_zero_task_chapter_is_pending_until_checked(self):
+        self.page.set_content('<div id=cur1114285171 class=chapter_item title="已完成"><i class=icon_yiwanc></i></div>'
+                              '<div id=cur1114285172 class=chapter_item title="仅访问"><div class=catalog_task>0</div></div>')
+        pending=w.unfinished_nodes(self.page.main_frame)
+        self.assertEqual(pending,[{'kid':'1114285172','title':'仅访问','visit_only':True}])
+        waiting={'1114285172':time.time()+86400}
+        self.assertEqual(w.deferred_nodes(pending,waiting,time.time()), set())
+        self.assertFalse(waiting)
+
+    def test_text_only_pages_added_after_initial_scan(self):
+        self.page.goto('https://test.invalid/mooc-ans/knowledge/cards')
+        self.page.set_content('<ul class=prev_ul><li id=dct1 class=active>1</li></ul>')
+        with patch.object(self.page,'wait_for_timeout'):
+            it=cc.card_pages(self.page,time.time()+10)
+            self.assertEqual(next(it),(1,1))
+            self.page.evaluate("""()=>{const li=document.createElement('li');li.id='dct2';li.textContent='2';
+                li.onclick=()=>{dct1.className='';li.className='active'};document.querySelector('ul').append(li)}""")
+            self.assertEqual(list(it),[(2,2)])
+
+    def test_two_blank_pages_processed_no_ai(self):
+        from collections import Counter
+        self.page.goto('https://test.invalid/mycourse/studentstudy')
+        self.page.set_content('<ul class=prev_ul><li class=active id=dct1>1</li><li id=dct2 onclick="dct1.className=\'\';this.className=\'active\';window.hit=(window.hit||0)+1">2</li></ul><iframe src="https://test.invalid/mooc-ans/knowledge/cards"></iframe>')
+        stat={'issues':Counter(),'quizzes':0,'materials':0,'videos':0}
+        with patch.object(self.page,'wait_for_timeout'), patch.object(w,'platform_allowed',return_value=True),patch.object(w,'ai_answer') as ai:
+            self.assertFalse(w.process_node(self.page,stat,time.time()+10))
+            ai.assert_not_called()
+        self.assertEqual(self.page.evaluate('window.hit'),1)
+        self.assertEqual(stat['quizzes']+stat['videos']+stat['materials'],0)
+
+    def test_no_card_iframe_still_opens_tab_two(self):
+        self.page.goto('https://test.invalid/mycourse/studentstudy?chapterId=123')
+        self.page.set_content("""<ul class=prev_ul><li id=dct1 class=active>1</li>
+            <li id=dct2 onclick="dct1.className='';this.className='active'">2</li></ul>""")
+        with patch.object(self.page,'wait_for_timeout'):
+            self.assertEqual(list(cc.card_pages(self.page,time.time()+10)),[(1,2),(2,2)])
+        self.assertEqual(self.page.locator('li.active').inner_text(),'2')
+
+    def test_broken_page_does_not_stop_later_tabs(self):
+        self.page.goto('https://test.invalid/mycourse/studentstudy')
+        self.page.set_content("""<ul class=prev_ul><li id=dct1 class=active>1</li><li id=dct2 hidden>2</li>
+            <li id=dct3 onclick="dct1.className='';this.className='active'">3</li></ul>""")
+        with patch.object(self.page,'wait_for_timeout'):
+            self.assertEqual(list(cc.card_pages(self.page,time.time()+10)),[(1,3),(3,3)])
