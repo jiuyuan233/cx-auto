@@ -12,6 +12,7 @@ import scheduler as s
 import cx_watcher as w
 import check_courses
 import run_shift
+import preflight
 
 
 def at(h, m):
@@ -145,3 +146,43 @@ class ScheduleTests(unittest.TestCase):
         self.assertIn("if: needs.preflight.outputs.allowed == 'true'",workflow)
         self.assertIn('python scripts/run_shift.py',workflow)
         self.assertIn("steps.tick.outputs.started == 'true'",workflow)
+
+    def test_night_rejected_before_querying_other_runs(self):
+        check=Mock()
+        for h,m in [(0,0),(3,30),(8,14),(21,0),(23,59)]:
+            with patch.dict(os.environ,FORCE='true'):
+                self.assertIn('夜间',preflight.decide(at(h,m),{},11,check))
+        check.assert_not_called()
+
+    def test_all_sources_skip_existing_even_with_force(self):
+        for event,discovery in [('schedule','true'),('schedule','false'),('workflow_dispatch','false')]:
+            with patch.dict(os.environ,GITHUB_EVENT_NAME=event,DISCOVERY_ONLY=discovery,FORCE='true'):
+                self.assertIn('已有课程',preflight.decide(at(12,0),{},11,lambda _:10))
+                self.assertIsNone(preflight.decide(at(12,0),{},11,lambda _:None))
+                self.assertIn('无法确认',preflight.decide(at(12,0),{},11,Mock(side_effect=OSError())))
+
+    def test_two_preflights_one_winner(self):
+        def get(path):
+            if '/jobs?' in path:
+                return {'jobs':[dict(name='preflight',status='in_progress')]}
+            return {'workflow_runs':[dict(id=10,status='in_progress'),dict(id=11,status='in_progress')]}
+        self.assertIsNone(preflight.occupied(10,get))
+        self.assertEqual(preflight.occupied(11,get),10)
+
+    def test_rerun_older_than_running_watch(self):
+        get=Mock(side_effect=[{'workflow_runs':[dict(id=15,status='in_progress')]},
+                              {'jobs':[dict(name='watch',status='in_progress')]}])
+        self.assertEqual(preflight.occupied(9,get),15)
+
+    def test_stale_queue_or_crossing_night_cannot_start(self):
+        with patch.dict(os.environ,FORCE='true'):
+            self.assertIsNone(preflight.after_lock(at(14,0),{},str(int(at(13,59).timestamp()))))
+            self.assertIn('过期',preflight.after_lock(at(14,0),{},int(at(13,55).timestamp())))
+            self.assertIn('夜间',preflight.after_lock(at(21,0),{},int(at(20,59).timestamp())))
+            self.assertTrue(preflight.after_lock(at(12,0),{},''))
+
+    def test_single_fixed_lock(self):
+        workflow=(Path(__file__).resolve().parents[1]/'.github/workflows/cx-watch.yml').read_text('utf8')
+        self.assertIn('    concurrency:\n      group: cx-watch\n      cancel-in-progress: false',workflow)
+        self.assertEqual(workflow.count('run: python3 scripts/preflight.py'),2)
+        self.assertIn('PREFLIGHT_ISSUED: ${{ needs.preflight.outputs.issued }}',workflow)
