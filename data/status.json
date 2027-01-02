@@ -1,9 +1,9 @@
 {
- "updated_at": "2027-01-01 20:17",
+ "updated_at": "2027-01-02 08:56",
  "audios": 0,
- "videos": 13,
- "quizzes": 6,
- "materials": 15,
+ "videos": 0,
+ "quizzes": 0,
+ "materials": 0,
  "finished": 0,
  "courses": [
   {
@@ -89,15 +89,14 @@
    "videos": 0,
    "audios": 0,
    "quizzes": 0,
-   "materials": 11,
-   "left": 1,
-   "done_pt": 122,
+   "materials": 0,
+   "left": 2,
+   "done_pt": 121,
    "total_pt": 123,
    "err": "",
    "issues": {
-    "文档正文未加载": 1,
-    "课件未读完": 1,
-    "复查仍有待办的章节": 1
+    "章节页面异常": 2,
+    "复查仍有待办的章节": 2
    },
    "key": "219869929157027784"
   },
@@ -116,19 +115,18 @@
   },
   {
    "course": "大学生心理健康教育（智慧课程）",
-   "videos": 7,
+   "videos": 0,
    "audios": 0,
-   "quizzes": 4,
-   "materials": 1,
-   "left": 93,
-   "done_pt": 167,
+   "quizzes": 0,
+   "materials": 0,
+   "left": 64,
+   "done_pt": 155,
    "total_pt": 257,
    "err": "",
    "issues": {
-    "复查仍有待办的章节": 11,
-    "测验未确认": 6,
-    "章节卡片加载超时": 1,
-    "教师未创建完成该测验": 17
+    "待教师发布，稍后复查": 16,
+    "章节页面异常": 82,
+    "复查仍有待办的章节": 51
    },
    "key": "260598171156188851"
   },
@@ -137,47 +135,46 @@
    "videos": 0,
    "audios": 0,
    "quizzes": 0,
-   "materials": 1,
+   "materials": 0,
    "left": 6,
    "done_pt": 48,
    "total_pt": 57,
    "err": "",
    "issues": {
-    "测验未确认": 1,
-    "复查仍有待办的章节": 6,
-    "章节卡片加载超时": 1
+    "章节页面异常": 6,
+    "复查仍有待办的章节": 6
    },
    "key": "201780805156400069"
   },
   {
    "course": "新世纪大学英语综合教程(一)",
-   "videos": 1,
+   "videos": 0,
    "audios": 0,
-   "quizzes": 1,
+   "quizzes": 0,
    "materials": 0,
    "left": 6,
    "done_pt": 47,
    "total_pt": 57,
    "err": "",
    "issues": {
-    "测验未确认": 2,
+    "章节页面异常": 6,
     "复查仍有待办的章节": 6
    },
    "key": "201780805156290484"
   },
   {
    "course": "高等数学A",
-   "videos": 5,
+   "videos": 0,
    "audios": 0,
-   "quizzes": 1,
-   "materials": 2,
-   "left": 20,
-   "done_pt": 49,
+   "quizzes": 0,
+   "materials": 0,
+   "left": 21,
+   "done_pt": 48,
    "total_pt": 87,
    "err": "",
    "issues": {
-    "章节卡片加载超时": 1,
-    "复查仍有待办的章节": 1
+    "章节页面异常": 21,
+    "复查仍有待办的章节": 21
    },
    "key": "219232606153566712"
   },
