@@ -72,7 +72,7 @@ class ModelTests(unittest.TestCase):
 
     def test_failed_video_not_requeued(self):
         p=Mock();p.frames=[Mock(url='https://test.invalid/knowledge/cards')]
-        with patch.object(w,'course_stu_url',return_value='mock'),patch.object(w,'goto_chapter_tree',return_value=Mock()),patch.object(w,'parse_progress',side_effect=[(4,10),(4,10)]),patch.object(w,'unfinished_nodes',return_value=[dict(kid='1',title='test')]),patch.object(w,'open_node',return_value=True),patch.object(w,'process_node',return_value=False) as process:
+        with patch.object(w,'course_stu_url',return_value='mock'),patch.object(w,'goto_chapter_tree',return_value=Mock()),patch.object(w,'parse_progress',side_effect=[(4,10),(4,10)]),patch.object(w,'unfinished_nodes',return_value=[dict(kid='1',title='test')]),patch.object(w,'open_node',return_value=True),patch.object(w,'wait_for_chapter',return_value=True),patch.object(w,'process_node',return_value=False) as process:
             result=w.run_course(p,None,dict(name='test'),time.time()+30)
             self.assertFalse(result['more'])
             process.assert_called_once()

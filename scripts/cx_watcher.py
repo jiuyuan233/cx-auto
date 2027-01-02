@@ -23,7 +23,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict, deque
 from model_policy import ModelBudget, settings, label, source
 from chapter_ui import document_viewer, empty_catalog, open_node, work_blocker
-from course_cards import chapter_shell, page_ids, card_pages, media_cards, play_media, chapter_wrapper
+from course_cards import navigation_changed, wait_for_chapter, card_pages, media_cards, play_media, chapter_wrapper
 from html import unescape
 import base64
 import hashlib
@@ -731,12 +731,38 @@ def process_node(page, stat, deadline):
     return bool(only_unpublished and unpublished and time.time() < deadline)
 
 
+def safe_error(exc):
+    # 不输出 Playwright 调用栈中的完整地址、签名或页面文本。
+    kind = type(exc).__name__
+    if navigation_changed(exc):
+        return kind + '（导航期间页面上下文已重建）'
+    if 'has been closed' in str(exc):
+        return kind + '（浏览器或页面关闭）'
+    if 'strict mode violation' in str(exc):
+        return kind + '（选择器匹配多个元素）'
+    tb = exc.__traceback__
+    while tb and tb.tb_next and os.path.basename(tb.tb_next.tb_frame.f_code.co_filename) in (
+            'cx_watcher.py','course_cards.py','chapter_ui.py','quiz_ui.py'):
+        tb = tb.tb_next
+    return f'{kind}（{tb.tb_frame.f_code.co_name} 第 {tb.tb_lineno} 行）' if tb else kind
+
+
+def check_node_results(results):
+    attempts = sum(row.get('node_attempts', 0) for row in results)
+    failures = sum(row.get('node_failures', 0) for row in results)
+    if attempts and failures == attempts:
+        raise RuntimeError(f'本班 {attempts} 次章节处理全部失败，详见分阶段日志和状态快照')
+    if failures:
+        print(f'::warning::本班章节处理异常 {failures}/{attempts} 次，详见日志与看板', flush=True)
+
+
 def run_course(page: Page, session: requests.Session, c: dict, deadline_ts: float,
                cursor: str = '', seen=None, slice_end=None, refresh=None, deferred=None) -> dict:
     """按节点轮转，单个长任务允许用完本节点的实际时长。每个节点只尝试一次。"""
     stat = {'course': c['name'], 'videos': 0, 'audios': 0, 'quizzes': 0,
             'materials': 0, 'left': None, 'done_pt': None, 'total_pt': None,
-            'err': '', 'issues': Counter(), 'cursor': cursor, 'more': False}
+            'err': '', 'issues': Counter(), 'cursor': cursor, 'more': False,
+            'node_attempts': 0, 'node_failures': 0}
     if seen is None:
         seen = set()
     if deferred is None:
@@ -792,29 +818,34 @@ def run_course(page: Page, session: requests.Session, c: dict, deadline_ts: floa
             last_kid = stat['cursor'] = node['kid']
             seen.add(last_kid)
             log(f"→ 节点 {node['title'][:30]}，本班候选 {len(nodes)} 个")
+            stat['node_attempts'] += 1
+            stage = '点击章节'
             try:
                 if not open_node(page, tree, last_kid):
                     stat['issues']['章节入口不可点击'] += 1
+                    stat['node_failures'] += 1
                     continue
-                for _ in range(30):
-                    if any('/knowledge/cards' in f.url for f in page.frames) or page_ids(page) or chapter_shell(page):
-                        break
-                    page.wait_for_timeout(500)
-                else:
+                stage = '等待章节导航'
+                if not wait_for_chapter(page, last_kid, deadline_ts):
                     stat['issues']['章节卡片加载超时'] += 1
+                    stat['node_failures'] += 1
+                    log('  等待目标章节超时，本轮跳过')
                     continue
+                stage = '初始化任务卡'
                 # 等卡片容器装载完毕。含视频或文档时给播放器保留初始化时间。
                 page.wait_for_timeout(1600)
                 if not only_teacher_blocked(page):
                     page.wait_for_timeout(4900)
+                stage = '处理章节分页'
                 outcome = process_node(page, stat, deadline_ts)
                 checked_pages = outcome is not None and time.time() < deadline_ts
                 if outcome is True and not node.get('visit_only'):
                     deferred[last_kid] = time.time() + 24*3600
                     log('  仅有教师未发布任务，保留待办，24 小时内不再进入')
             except Exception as exc:
+                stat['node_failures'] += 1
                 stat['issues']['章节页面异常'] += 1
-                log(f'  当前节点异常 {type(exc).__name__}，继续其他章节')
+                log(f'  {stage}失败：{safe_error(exc)}，继续其他章节')
     except Exception as exc:
         stat['err'] = '课程访问失败 ' + type(exc).__name__
         log(f"[{c['name']}] {stat['err']}")
@@ -963,7 +994,7 @@ def main() -> None:
             stat['key'] = k
             old = results_by_key.get(k)
             if old:
-                for field in ('audios','videos','materials','quizzes','issues'):
+                for field in ('audios','videos','materials','quizzes','issues','node_attempts','node_failures'):
                     stat[field] += old[field]
             if stat['err'] and stat['total_pt'] is None:
                 last = rt['progress'].get(k, {})
@@ -1076,6 +1107,7 @@ def main() -> None:
     rt["nim_usage"] = dict(AI_PERSONAL_USAGE)
     rt.pop("ans_cache", None)  # 不把答案写入公开仓库
     save_ledger(rt)
+    check_node_results(results)
 
 
 if __name__ == "__main__":

@@ -1,16 +1,53 @@
 """章节分页、任务卡筛选与标准 HTML5 音视频播放。只使用页面正常交互。"""
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import Error
 
 
 TABS = '.prev_ul li[id^=dct], li[id^=dct][onclick*="changeDisplayContent"]'
 
 
+def navigation_changed(exc):
+    message = str(exc).lower()
+    return any(text in message for text in (
+        'execution context was destroyed', 'cannot find context with specified id',
+        'frame was detached', 'frame has been detached', 'most likely because of a navigation',
+        'unable to retrieve content because the page is navigating'))
+
+
+def wait_for_chapter(page, kid, deadline):
+    """只读取 URL 直到脱离目录页。导航重建时只重试观察，不重复点击章节。"""
+    stop = min(deadline, time.time() + 20)
+    while time.time() < stop:
+        try:
+            for frame in page.frames:
+                url = urlsplit(frame.url)
+                path = url.path.rstrip('/')
+                if not path.endswith(('/knowledge/cards', '/mycourse/studentstudy')):
+                    continue
+                query = {k.lower(): v[0] for k,v in parse_qs(url.query).items()}
+                current = query.get('knowledgeid') or query.get('chapterid')
+                if current and current != str(kid):
+                    continue
+                if frame.evaluate("() => !!document.body && document.readyState !== 'loading'"):
+                    return True
+        except Error as exc:
+            if not navigation_changed(exc):
+                raise
+        page.wait_for_timeout(250)
+    return False
+
+
 def page_ids(page):
-    ids = page.locator(TABS).evaluate_all(
-        'els => els.map(e => e.id).filter(id => /^dct[0-9]+$/.test(id))')
-    return sorted(set(ids), key=lambda name: int(name[3:]))
+    for attempt in range(5):
+        try:
+            ids = page.locator(TABS).evaluate_all(
+                'els => els.map(e => e.id).filter(id => /^dct[0-9]+$/.test(id))')
+            return sorted(set(ids), key=lambda name: int(name[3:]))
+        except Error as exc:
+            if attempt == 4 or not navigation_changed(exc):
+                raise
+            page.wait_for_timeout(250)
 
 
 def _ready_cards(page):

@@ -151,3 +151,38 @@ class CardTests(unittest.TestCase):
             <li id=dct3 onclick="dct1.className='';this.className='active'">3</li></ul>""")
         with patch.object(self.page,'wait_for_timeout'):
             self.assertEqual(list(cc.card_pages(self.page,time.time()+10)),[(1,3),(3,3)])
+
+    def test_cross_origin_navigation_after_chapter_click(self):
+        def mock(route):
+            url=route.request.url
+            if 'studentcourse' in url:
+                body="""<div id=cur123 class=chapter_item onclick="top.location='https://other.invalid/mycourse/studentstudy?chapterId=123'"><div class=catalog_name><span class=clicktitle>章节</span></div></div>"""
+            elif 'studentstudy' in url:
+                body='<iframe src="https://other.invalid/knowledge/cards?knowledgeId=123"></iframe>'
+            elif '/stu' in url:
+                body='<iframe src="https://first.invalid/mycourse/studentcourse"></iframe>'
+            else:
+                body='<body>mock</body>'
+            route.fulfill(body=body,content_type='text/html')
+        self.page.route('**/*',mock)
+        for _ in range(8):
+            self.page.goto('https://first.invalid/stu')
+            self.assertTrue(w.open_node(self.page,self.page.frames[1],'123'))
+            self.assertTrue(cc.wait_for_chapter(self.page,'123',time.time()+4))
+            self.assertEqual(cc.page_ids(self.page),[])
+
+    def test_wrong_chapter_not_ready(self):
+        self.page.goto('https://test.invalid/mycourse/studentstudy?chapterId=122')
+        self.assertFalse(cc.wait_for_chapter(self.page,'123',time.time()+0.1))
+
+    def test_all_chapter_errors_fail_job_but_not_empty_catalog(self):
+        with self.assertRaisesRegex(RuntimeError,'全部失败'):
+            w.check_node_results([dict(node_attempts=117,node_failures=117),{}])
+        w.check_node_results([dict(node_attempts=0,node_failures=0)])
+        w.check_node_results([dict(node_attempts=3,node_failures=1)])
+
+    def test_diagnostics_no_url_or_secret(self):
+        msg=w.safe_error(RuntimeError('https://test.invalid/?enc=private'))
+        self.assertNotIn('private', msg)
+        self.assertTrue(cc.navigation_changed(Exception('Execution context was destroyed')))
+        self.assertFalse(cc.navigation_changed(Exception('unexpected selector')))
