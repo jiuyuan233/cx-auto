@@ -1,9 +1,9 @@
 {
- "updated_at": "2027-01-02 08:56",
+ "updated_at": "2027-01-02 20:17",
  "audios": 0,
- "videos": 0,
- "quizzes": 0,
- "materials": 0,
+ "videos": 22,
+ "quizzes": 4,
+ "materials": 4,
  "finished": 0,
  "courses": [
   {
@@ -17,6 +17,8 @@
    "total_pt": null,
    "err": "",
    "issues": {},
+   "node_attempts": 0,
+   "node_failures": 0,
    "key": "269154829159619174"
   },
   {
@@ -30,6 +32,8 @@
    "total_pt": null,
    "err": "",
    "issues": {},
+   "node_attempts": 0,
+   "node_failures": 0,
    "key": "246136739158948930"
   },
   {
@@ -43,6 +47,8 @@
    "total_pt": null,
    "err": "",
    "issues": {},
+   "node_attempts": 0,
+   "node_failures": 0,
    "key": "268371439158553251"
   },
   {
@@ -56,6 +62,8 @@
    "total_pt": null,
    "err": "",
    "issues": {},
+   "node_attempts": 0,
+   "node_failures": 0,
    "key": "268023551157077943"
   },
   {
@@ -69,6 +77,8 @@
    "total_pt": 17,
    "err": "",
    "issues": {},
+   "node_attempts": 0,
+   "node_failures": 0,
    "key": "228141406157088208"
   },
   {
@@ -82,22 +92,27 @@
    "total_pt": null,
    "err": "",
    "issues": {},
+   "node_attempts": 0,
+   "node_failures": 0,
    "key": "268016715157062544"
   },
   {
    "course": "建筑环境与能源应用工程虚拟教研室",
-   "videos": 0,
+   "videos": 1,
    "audios": 0,
    "quizzes": 0,
    "materials": 0,
-   "left": 2,
-   "done_pt": 121,
+   "left": 1,
+   "done_pt": 122,
    "total_pt": 123,
    "err": "",
    "issues": {
-    "章节页面异常": 2,
-    "复查仍有待办的章节": 2
+    "文档正文未加载": 1,
+    "课件未读完": 1,
+    "复查仍有待办的章节": 1
    },
+   "node_attempts": 2,
+   "node_failures": 0,
    "key": "219869929157027784"
   },
   {
@@ -111,23 +126,29 @@
    "total_pt": 46,
    "err": "",
    "issues": {},
+   "node_attempts": 0,
+   "node_failures": 0,
    "key": "214014802153270975"
   },
   {
    "course": "大学生心理健康教育（智慧课程）",
-   "videos": 0,
+   "videos": 17,
    "audios": 0,
-   "quizzes": 0,
-   "materials": 0,
-   "left": 64,
-   "done_pt": 155,
+   "quizzes": 4,
+   "materials": 3,
+   "left": 57,
+   "done_pt": 178,
    "total_pt": 257,
    "err": "",
    "issues": {
-    "待教师发布，稍后复查": 16,
-    "章节页面异常": 82,
-    "复查仍有待办的章节": 51
+    "分页未完整加载": 9,
+    "复查仍有待办的章节": 15,
+    "测验未确认": 4,
+    "章节卡片加载超时": 1,
+    "待教师发布，稍后复查": 16
    },
+   "node_attempts": 22,
+   "node_failures": 1,
    "key": "260598171156188851"
   },
   {
@@ -141,9 +162,11 @@
    "total_pt": 57,
    "err": "",
    "issues": {
-    "章节页面异常": 6,
+    "分页未完整加载": 1,
     "复查仍有待办的章节": 6
    },
+   "node_attempts": 6,
+   "node_failures": 0,
    "key": "201780805156400069"
   },
   {
@@ -157,25 +180,30 @@
    "total_pt": 57,
    "err": "",
    "issues": {
-    "章节页面异常": 6,
+    "分页未完整加载": 2,
     "复查仍有待办的章节": 6
    },
+   "node_attempts": 6,
+   "node_failures": 0,
    "key": "201780805156290484"
   },
   {
    "course": "高等数学A",
-   "videos": 0,
+   "videos": 4,
    "audios": 0,
    "quizzes": 0,
-   "materials": 0,
-   "left": 21,
-   "done_pt": 48,
+   "materials": 1,
+   "left": 18,
+   "done_pt": 52,
    "total_pt": 87,
    "err": "",
    "issues": {
-    "章节页面异常": 21,
-    "复查仍有待办的章节": 21
+    "分页未完整加载": 3,
+    "复查仍有待办的章节": 4,
+    "章节卡片加载超时": 1
    },
+   "node_attempts": 8,
+   "node_failures": 1,
    "key": "219232606153566712"
   },
   {
@@ -189,6 +217,8 @@
    "total_pt": 0,
    "err": "",
    "issues": {},
+   "node_attempts": 0,
+   "node_failures": 0,
    "key": "205372276154422672"
   },
   {
@@ -202,6 +232,8 @@
    "total_pt": null,
    "err": "",
    "issues": {},
+   "node_attempts": 0,
+   "node_failures": 0,
    "key": "268008349157042838"
   }
  ]
