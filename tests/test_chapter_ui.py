@@ -127,3 +127,20 @@ class ChapterTests(unittest.TestCase):
         f.set_content('<div>教师尚未发布</div><div class=TiMu>题目</div><button>提交</button>')
         self.assertFalse(quiz.chapter_quiz(f))
         self.assertEqual(ui.work_blocker(f),'教师未创建完成该测验')
+
+    def test_collapsed_document(self):
+        self.page.set_content('<span class=modularName>文档</span><button onclick="document.querySelector(`canvas`).hidden=false">展开</button><canvas hidden></canvas>')
+        viewer,reason=ui.document_viewer(self.page,self.page.main_frame,time.time()+4,wait=2)
+        self.assertIsNotNone(viewer)
+        self.assertIsNone(reason)
+
+    def test_delayed_judgement_saved(self):
+        self.page.set_content("""<input id=answer3 type=hidden><ul><li qid=3 onclick="window.n=(window.n||0)+1;setTimeout(()=>{this.classList.add('selected');answer3.value='true'},480)"><span class=num_option data=true>对</span></li><li qid=3><span class=num_option data=false>错</span></li></ul>""")
+        self.assertTrue(quiz.select_options(self.page,self.page.locator('li').all(),[0],False))
+        self.assertEqual(self.page.evaluate('window.n'),1)
+
+    def test_structured_content_without_reasoning(self):
+        self.assertEqual(w.final_text([{'type':'reasoning','text':'A'},{'type':'text','text':'B'}]),'B')
+        self.assertEqual(w.final_text('<think>A</think> C'),'C')
+        self.assertEqual(w.final_text('<think>A'),'')
+        self.assertEqual(w.final_text(None),'')

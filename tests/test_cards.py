@@ -186,3 +186,18 @@ class CardTests(unittest.TestCase):
         self.assertNotIn('private', msg)
         self.assertTrue(cc.navigation_changed(Exception('Execution context was destroyed')))
         self.assertFalse(cc.navigation_changed(Exception('unexpected selector')))
+
+    def test_single_hidden_active_waits_for_slow_cards(self):
+        self.page.goto('https://test.invalid/mycourse/studentstudy')
+        self.page.set_content('<ul class=prev_ul hidden><li id=dct1 class=active onclick="window.clicked=true">1</li></ul>')
+        with patch.object(cc,'_ready_page',side_effect=[False,False,True,True]),patch.object(self.page,'wait_for_timeout'):
+            self.assertEqual(list(cc.card_pages(self.page,time.time()+5)),[(1,1)])
+        self.assertFalse(self.page.evaluate('window.clicked'))
+
+    def test_pending_audio_reported_only(self):
+        from collections import Counter
+        self.page.goto('https://test.invalid/mooc-ans/knowledge/cards')
+        self.page.set_content('<div class=ans-attach-ct><i class=ans-job-icon></i><iframe src="https://test.invalid/ananas/modules/audio/index.html"></iframe></div>')
+        issues=Counter()
+        self.assertFalse(any(cc.media_cards(self.page,issues).values()))
+        self.assertEqual(issues['独立音频（范围外，未播放）'],1)

@@ -320,6 +320,16 @@ def _cache_key(question: str, options: list[str], kind: str) -> str:
     return hashlib.md5(raw.encode("utf-8")).hexdigest()
 
 
+def final_text(content):
+    if isinstance(content, list):
+        content = ''.join(x['text'] for x in content if isinstance(x,dict)
+                          and x.get('type') in ('text','output_text') and isinstance(x.get('text'),str))
+    if not isinstance(content,str):
+        return ''
+    text = re.sub(r'<think>.*?</think>', '', content, flags=re.S|re.I).strip()
+    return '' if re.search(r'</?think>', text, re.I) else text
+
+
 def ai_answer(question: str, options: list[str], kind: str = "choice", *,
               blanks: int = 0) -> str | None:
     """返回答案文本；多端点按序 failover，全部失败返回 None。
@@ -383,7 +393,7 @@ def ai_answer(question: str, options: list[str], kind: str = "choice", *,
             timeout = requests.adapters.TimeoutSauce(total=min(13,remain),connect=min(4,remain),read=min(12,remain))
             r = requests.post(f'{base}/chat/completions', timeout=timeout, json={
                 'model':model, 'messages':[{'role':'user','content':prompt}],
-                'temperature':0, 'max_tokens':500}, headers=headers)
+                'temperature':0, 'max_tokens':1536}, headers=headers)
             status = getattr(r,'status_code',200)
             if isinstance(status,int) and status != 200:
                 _ep_fail(ep, 'quota' if status == 429 else 'other')
@@ -393,7 +403,12 @@ def ai_answer(question: str, options: list[str], kind: str = "choice", *,
                         AI_FAIL_BREAKS[ep][1] = max(AI_FAIL_BREAKS[ep][1],time.time()+int(retry))
                 MODELS.record(endpoint,started,f'HTTP{status}')
                 continue
-            text = (r.json()['choices'][0]['message'].get('content') or '').strip()
+            choice = r.json()['choices'][0]
+            if choice.get('finish_reason') in ('length','content_filter'):
+                MODELS.record(endpoint,started,'invalid')
+                log('  模型输出截断或受限，尝试下一入口')
+                continue
+            text = final_text(choice['message'].get('content'))
             if not text or not usable(text):
                 _ep_fail(ep)
                 MODELS.record(endpoint,started,'format' if text else 'empty')
@@ -673,7 +688,11 @@ def process_node(page, stat, deadline):
             return
         pages_seen += 1
         pages_expected = max(pages_expected, count)
+        before_audio = stat['issues']['独立音频（范围外，未播放）']
         cards = media_cards(page, stat['issues'])
+        excluded_audio = stat['issues']['独立音频（范围外，未播放）'] - before_audio
+        if excluded_audio:
+            log(f'  本页有 {excluded_audio} 张未完成独立音频卡，已按范围跳过')
         page_has_media = any(cards.values())
         log(f"  页签 {index}/{count} 待处理视频 {len(cards['video'])}、文档 {len(cards['pdf'])}、图文 {len(cards['reading'])}")
         if any(cards.values()) or not any(chapter_wrapper(f) for f in page.frames):
@@ -722,7 +741,7 @@ def process_node(page, stat, deadline):
             only_unpublished = False
         if total > confirmed:
             stat['issues']['测验未确认'] += total - confirmed
-        if not page_has_media and not total and not any(chapter_wrapper(f) for f in page.frames):
+        if not excluded_audio and not page_has_media and not total and not any(chapter_wrapper(f) for f in page.frames):
             log(f'  页签 {index}/{count} 无独立任务卡，已打开，完成状态以目录复核为准')
     if pages_seen < pages_expected:
         stat['issues']['分页未完整加载'] += 1

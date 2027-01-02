@@ -116,6 +116,8 @@ def _viewer(frame):
 def document_viewer(page, frame, deadline, wait=18):
     """等待正文，不把空白 iframe 当作就绪；只切换一次平台提供的备用预览。"""
     reason = None
+    expanded = False
+    switched = False
     for attempt in range(2):
         stop = min(deadline, time.time()+wait)
         while time.time() < stop:
@@ -124,15 +126,31 @@ def document_viewer(page, frame, deadline, wait=18):
                 return viewer, None
             if reason and reason not in ('文档转换中', '正在转换'):
                 break
+            if not expanded and not reason and frame.locator('.modularName:visible').count():
+                expand = frame.get_by_text(re.compile(r'^\s*(展开|展开文档|Expand)\s*$')).first
+                if expand.is_visible():
+                    expanded = True
+                    try:
+                        expand.click(timeout=2500)
+                        print('  已展开折叠文档',flush=True)
+                    except Error:
+                        print('  课件展开失败',flush=True)
             page.wait_for_timeout(450)
         if attempt or time.time() >= deadline or reason in ('无权限查看','文件已删除','资源已删除','文件不存在'):
             break
-        switch = frame.locator('#otherOpen:visible .otherOpenIcon:visible, #otherOpen1:visible .otherOpenIcon:visible').first
+        switch = frame.locator('#otherOpen:visible, #otherOpen1:visible, .OtherOpen:visible, .otherOpen:visible').first
         if not switch.count():
             break
         try:
             switch.click(timeout=3000)
+            switched = True
             print('  默认预览不可用，切换页面的其他预览方式', flush=True)
         except Error:
             break
+    if not reason and not frame.is_detached():
+        print(f'  课件诊断：展开={expanded} 备用预览={switched} 子框架={len(frame.child_frames)}',flush=True)
+        if switched:
+            reason = '两种文档预览均未加载'
+        elif not frame.child_frames:
+            reason = '未生成文档预览框架'
     return None, reason or '文档正文未加载'

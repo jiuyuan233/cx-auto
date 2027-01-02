@@ -17,7 +17,7 @@ def navigation_changed(exc):
 
 def wait_for_chapter(page, kid, deadline):
     """只读取 URL 直到脱离目录页。导航重建时只重试观察，不重复点击章节。"""
-    stop = min(deadline, time.time() + 20)
+    stop = min(deadline, time.time() + 32)
     while time.time() < stop:
         try:
             for frame in page.frames:
@@ -75,6 +75,21 @@ def _ready_page(page):
     return chapter_shell(page)
 
 
+def wait_for_body(page, deadline):
+    # 单页的 dct1 常被 CSS 隐藏，正文独立加载，不等按钮出现。
+    for _ in range(40):
+        if time.time() >= deadline:
+            return False
+        try:
+            if _ready_page(page):
+                return True
+        except Error as exc:
+            if not navigation_changed(exc):
+                raise
+        page.wait_for_timeout(400)
+    return False
+
+
 def card_pages(page, deadline):
     """目录无任务数的章节也按顺序访问。切换后重读页签，兼容异步增加的 2、3 页。"""
     visited = set()
@@ -82,7 +97,7 @@ def card_pages(page, deadline):
         ids = page_ids(page)
         if not ids and not visited:
             # 没有数字导航的单页章节，仍要等待网页本身加载。
-            if not _ready_page(page):
+            if not wait_for_body(page, deadline):
                 print('  单页章节正文未就绪，留待复核', flush=True)
                 return
             page.wait_for_timeout(2500)
@@ -99,29 +114,21 @@ def card_pages(page, deadline):
         name = pending[0]
         visited.add(name)
         tab = page.locator(f'li#{name}:visible').first
-        if len(ids) == 1 and _ready_page(page) and not tab.count():
-            yield 1, 1
-            continue
         try:
-            tab.wait_for(state='visible', timeout=3000)
-            if not tab.evaluate("e=>e.classList.contains('active')", timeout=2000):
+            active = page.locator(f'li#{name}.active')
+            if len(ids) > 1 and not active.count():
+                tab.wait_for(state='visible', timeout=4000)
                 tab.click(timeout=5000)
-                page.locator(f'li#{name}.active').first.wait_for(state='attached',timeout=5500)
+                active.first.wait_for(state='attached',timeout=8000)
                 page.wait_for_timeout(1200)
-            for _ in range(20):
-                if time.time() >= deadline:
-                    return
-                if _ready_page(page):
-                    break
-                page.wait_for_timeout(400)
-            else:
+            if not wait_for_body(page, deadline):
                 print(f'  页签 {name} 正文未加载，继续下一页',flush=True)
                 continue
             # 只有平台页面自然加载，不请求任何进度接口。
             page.wait_for_timeout(3800)
             if time.time() >= deadline:
                 return
-            if not _ready_page(page) or not page.locator(f'li#{name}.active').count():
+            if not wait_for_body(page, deadline) or (len(page_ids(page)) > 1 and not active.count()):
                 print(f'  页签 {name} 未稳定，继续下一页',flush=True)
                 continue
         except Error as exc:
@@ -168,6 +175,8 @@ def media_cards(page, issues=None):
             continue
         module = path.split('/ananas/modules/', 1)[1].split('/')[0]
         kind = MODULES.get(module)
+        if module in ('audio','insertaudio') and issues is not None and pending_card(frame):
+            issues['独立音频（范围外，未播放）'] += 1
         if kind in cards and pending_card(frame):
             cards[kind].append(frame)
     return cards

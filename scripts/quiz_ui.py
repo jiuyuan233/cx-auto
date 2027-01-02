@@ -144,30 +144,33 @@ def _selected(li: Locator) -> bool | None:
 
 
 def select_options(page: Page, rows: list[Locator], picks: list[int], multiple: bool) -> bool:
-    if not picks or (not multiple and len(picks) != 1):
+    if not picks or any(i < 0 or i >= len(rows) for i in picks) or (not multiple and len(picks) != 1):
         return False
     for idx, li in enumerate(rows):
         selected = _selected(li)
         if (idx in picks and not selected) or (multiple and idx not in picks and selected):
             li.click(timeout=3500)
             page.wait_for_timeout(250)
-    # 有原生/ARIA 选中状态时必须回读；老版 li 只有自定义 onclick。
-    for idx, li in enumerate(rows):
-        state = _selected(li)
-        if state is not None and state != (idx in picks):
-            return False
-    # 超星用隐藏 answer 字段保存选中项；点击成功但字段没更新时不能交卷。
-    if rows:
-        saved = rows[0].evaluate("""li => {
-            const id = li.getAttribute('qid');
-            if (!id || !li.querySelector('.num_option[data]')) return null;
-            return document.getElementById('answer'+id)?.value ?? null;
-        }""", timeout=1500)
-        if saved is not None:
+    # 等待页面异步同步选中标记和隐藏字段。回读阶段不重复点击。
+    for attempt in range(7):
+        states = [_selected(li) for li in rows]
+        if all(state is None or state == (idx in picks) for idx,state in enumerate(states)):
+            saved = rows[0].evaluate("""li => {
+                const id = li.getAttribute('qid');
+                if (!id || !li.querySelector('.num_option[data]')) return null;
+                return document.getElementById('answer'+id)?.value ?? null;
+            }""", timeout=1500)
+            if saved is None:
+                return True
             expected = [rows[i].locator('.num_option[data]').first.get_attribute('data', timeout=1000)
                         for i in picks]
-            return sorted(re.sub(r'[,，\s]', '', saved)) == sorted(expected)
-    return True
+            if len(expected)==1 and saved.strip() == expected[0]:
+                return True
+            if all(len(x)==1 for x in expected) and sorted(re.sub(r'[,，\s]', '', saved)) == sorted(expected):
+                return True
+        if attempt < 6:
+            page.wait_for_timeout(200)
+    return False
 
 
 def editors(q: Locator) -> list[Locator]:
